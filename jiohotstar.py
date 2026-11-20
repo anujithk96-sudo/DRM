@@ -5,7 +5,6 @@ import os
 import re
 import subprocess
 import time
-from datetime import datetime
 from urllib.parse import urlparse
 
 import requests
@@ -27,6 +26,11 @@ USER_THUMBNAILS = {}
 CANCEL_REQUESTS = set()
 
 ORDERED_QUALITIES = [240, 360, 480, 576, 720, 1080, 1440, 2160]
+ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def clean_ansi(text_val) -> str:
+    return ANSI_ESCAPE_RE.sub("", str(text_val or "")).strip()
 
 
 def format_quality_label(q: int) -> str:
@@ -217,13 +221,17 @@ def generate_thumbnail(video_path, user_id):
 
 
 def get_progress_bar(percentage):
+    clean_pct_str = clean_ansi(percentage).replace("%", "").strip()
+    match = re.search(r"(\d+(?:\.\d+)?)", clean_pct_str)
     try:
-        pct = float(percentage.replace("%", "").strip())
+        pct = float(match.group(1)) if match else 0.0
     except Exception:
         pct = 0.0
-    completed = max(0, min(10, int(pct // 10)))
+    pct = max(0.0, min(100.0, pct))
+    completed = 10 if pct >= 100.0 else int(pct // 10)
+    completed = max(0, min(10, completed))
     remaining = 10 - completed
-    return "█" * completed + "░" * remaining
+    return ("█" * completed) + ("░" * remaining)
 
 
 def get_progress_hook(client, message, user_id, title="Downloading"):
@@ -233,24 +241,30 @@ def get_progress_hook(client, message, user_id, title="Downloading"):
         nonlocal last_update_time
         if user_id in CANCEL_REQUESTS:
             raise Exception("Task cancelled by user.")
-        if d.get("status") == "downloading":
+        status = d.get("status")
+        if status in ("downloading", "finished"):
             current_time = time.time()
-            if current_time - last_update_time > 3:
-                percentage = d.get("_percent_str", "0%").strip()
-                speed = d.get("_speed_str", "N/A").strip()
-                eta = d.get("_eta_str", "N/A").strip()
+            if status == "finished" or (current_time - last_update_time >= 2.5):
+                raw_pct = "100.0%" if status == "finished" else d.get("_percent_str", "0%")
+                percentage = clean_ansi(raw_pct) or ("100.0%" if status == "finished" else "0%")
+                speed = clean_ansi(d.get("_speed_str", "N/A")) or "N/A"
+                eta = clean_ansi(d.get("_eta_str", "00:00" if status == "finished" else "N/A")) or "N/A"
                 bar = get_progress_bar(percentage)
                 cancel_keyboard = InlineKeyboardMarkup([
                     [InlineKeyboardButton("✖️ Cancel Task", callback_data=f"cancel_dl_{user_id}")]
                 ])
+                text = (
+                    f"📥 <b>{html.escape(title)}...</b>\n\n"
+                    f"<code>[{bar}]</code> <b>{html.escape(percentage)}</b>\n"
+                    f"🚀 <b>Speed:</b> <code>{html.escape(speed)}</code>\n"
+                    f"⏱️ <b>ETA:</b> <code>{html.escape(eta)}</code>"
+                )
                 try:
                     asyncio.run_coroutine_threadsafe(
                         message.edit_text(
-                            f"📥 {title}...\n\n"
-                            f"[{bar}] {percentage}\n"
-                            f"🚀 Speed: {speed}\n"
-                            f"⏱️ ETA: {eta}",
+                            text,
                             reply_markup=cancel_keyboard,
+                            parse_mode=ParseMode.HTML,
                         ),
                         client.loop,
                     )
@@ -459,7 +473,7 @@ def register_jiohotstar_handlers(app: Client, premium_check=None, admin_ids=None
             except Exception as e:
                 logging.exception("Info extraction error: %s", e)
                 await status_msg.edit_text(
-                    f"❌ Could not fetch video info.\n\nReason: <code>{html.escape(str(e)[:500])}</code>",
+                    f"❌ Could not fetch video info.\n\nReason: <code>{html.escape(clean_ansi(e)[:500])}</code>",
                     parse_mode=ParseMode.HTML,
                 )
         else:
@@ -672,7 +686,7 @@ def register_jiohotstar_handlers(app: Client, premium_check=None, admin_ids=None
             await status_msg.delete()
         except Exception as exc:
             await status_msg.edit_text(
-                f"❌ MP3 download failed: {html.escape(str(exc)[:700])}",
+                f"❌ MP3 download failed: {html.escape(clean_ansi(exc)[:700])}",
                 parse_mode=ParseMode.HTML,
             )
         finally:
@@ -828,7 +842,7 @@ def register_jiohotstar_handlers(app: Client, premium_check=None, admin_ids=None
             if user_id in CANCEL_REQUESTS or "cancelled" in str(e).lower():
                 await status_msg.edit_text("❌ Task Cancelled successfully!")
             else:
-                await status_msg.edit_text(f"❌ Download failed: {str(e)}")
+                await status_msg.edit_text(f"❌ Download failed: {html.escape(clean_ansi(e))}")
         finally:
             ACTIVE_JIO_TASKS.discard(user_id)
             if filename and os.path.exists(filename):
@@ -990,7 +1004,7 @@ def register_jiohotstar_handlers(app: Client, premium_check=None, admin_ids=None
             if user_id in CANCEL_REQUESTS or "cancelled" in str(e).lower():
                 await status_msg.edit_text("❌ Task Cancelled successfully!")
             else:
-                await status_msg.edit_text(f"❌ Download failed: {str(e)}")
+                await status_msg.edit_text(f"❌ Download failed: {html.escape(clean_ansi(e))}")
         finally:
             ACTIVE_JIO_TASKS.discard(user_id)
             if filename and os.path.exists(filename):
