@@ -909,7 +909,8 @@ def register_jiohotstar_handlers(
                 caption=(
                     f"📹 <b>{html.escape(file_name)}</b>\n"
                     f"🎯 Quality: <b>{quality}p</b> | 🔊 Audio: <b>{langs_str}</b> | 📁 Format: <b>{ext_label}</b>\n\n"
-                    f"<b>Powered by Anujith & Vishnu❤️</b>\n<b>@Allu_Otts</b>"
+                    f"&gt; <b>Powered by Anujith &amp; Vishnu❤️</b>\n"
+                    f"&gt; <b>@Allu_Otts</b>"
                 ),
                 parse_mode=ParseMode.HTML,
             )
@@ -1117,7 +1118,7 @@ def register_jiohotstar_handlers(
                 f"(<code>{user_id}</code>)\\n"
                 f"🔗 <b>Link:</b> {html.escape(url)}\\n"
                 + (f"🏷️ <b>Release Tag:</b> {html.escape(release_tag)}\\n" if release_tag else "")
-                + "\\n<b>Powered by Anujith & Vishnu❤️</b>\\n<b>@Allu_Otts</b>"
+                + "\\n&gt; <b>Powered by Anujith &amp; Vishnu❤️</b>\\n&gt; <b>@Allu_Otts</b>"
             )
             sent_msg = await client.send_video(
                 chat_id=callback_query.message.chat.id,
