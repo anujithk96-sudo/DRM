@@ -691,15 +691,47 @@ def register_jiohotstar_handlers(
             filename = final_mp3_path
 
             await status_msg.edit_text("📤 Uploading MP3 to Telegram...")
-            await client.send_audio(
+            sent_msg = await client.send_audio(
                 chat_id=callback_query.message.chat.id,
                 audio=filename,
                 title=os.path.basename(filename),
                 caption=f"🎵 <b>{html.escape(os.path.basename(filename))}</b>\n🎧 Format: <b>MP3</b>",
                 parse_mode=ParseMode.HTML,
             )
+            # Store every successfully uploaded JioHotstar media item in the database channel.
+            try:
+                if sent_msg and database_channel_id:
+                    await sent_msg.copy(chat_id=database_channel_id)
+            except Exception:
+                logger.exception("JioHotstar MP3: failed to copy media to database channel")
+            try:
+                if log_channel_id:
+                    size = os.path.getsize(filename) if filename and os.path.isfile(filename) else 0
+                    await client.send_message(
+                        log_channel_id,
+                        "📥 <b>New Download Completed!</b>\n\n"
+                        f"👤 <b>User:</b> {html.escape(callback_query.from_user.first_name or 'User')} (<code>{user_id}</code>)\n"
+                        f"🔗 <b>URL:</b> {html.escape(url)}\n"
+                        f"📁 <b>File:</b> {html.escape(os.path.basename(filename))}\n"
+                        f"📦 <b>Size:</b> {size / (1024 * 1024):.2f} MB\n🎵 <b>Format:</b> MP3",
+                        parse_mode=ParseMode.HTML, disable_web_page_preview=True,
+                    )
+            except Exception:
+                logger.exception("JioHotstar MP3: failed to send completion log")
             await status_msg.delete()
         except Exception as exc:
+            try:
+                if log_channel_id:
+                    await client.send_message(
+                        log_channel_id,
+                        "⚠️ <b>JioHotstar MP3 Download Failed / Error Occurred!</b>\n\n"
+                        f"👤 <b>User:</b> {html.escape(callback_query.from_user.first_name or 'User')} (<code>{user_id}</code>)\n"
+                        f"🔗 <b>URL:</b> {html.escape(str(url or 'N/A'))}\n"
+                        f"❗ <b>Error Details:</b> <code>{html.escape(clean_ansi(exc)[:2500])}</code>",
+                        parse_mode=ParseMode.HTML, disable_web_page_preview=True,
+                    )
+            except Exception:
+                logger.exception("JioHotstar MP3: failed to send failure log")
             await status_msg.edit_text(
                 f"❌ MP3 download failed: {html.escape(clean_ansi(exc)[:700])}",
                 parse_mode=ParseMode.HTML,
@@ -868,7 +900,7 @@ def register_jiohotstar_handlers(
             ext_label = os.path.splitext(file_name)[1].lstrip(".").upper() or "MP4"
             duration = get_video_duration(filename)
 
-            await client.send_video(
+            sent_msg = await client.send_video(
                 chat_id=callback_query.message.chat.id,
                 video=filename,
                 file_name=file_name,
@@ -880,6 +912,26 @@ def register_jiohotstar_handlers(
                 ),
                 parse_mode=ParseMode.HTML,
             )
+            try:
+                if sent_msg and database_channel_id:
+                    await sent_msg.copy(chat_id=database_channel_id)
+            except Exception:
+                logger.exception("JioHotstar multi-audio: failed to copy media to database channel")
+            try:
+                if log_channel_id:
+                    size = os.path.getsize(filename) if filename and os.path.isfile(filename) else 0
+                    await client.send_message(
+                        log_channel_id,
+                        "📥 <b>New Download Completed!</b>\n\n"
+                        f"👤 <b>User:</b> {html.escape(callback_query.from_user.first_name or 'User')} (<code>{user_id}</code>)\n"
+                        f"🔗 <b>URL:</b> {html.escape(url)}\n"
+                        f"📁 <b>File:</b> {html.escape(file_name)}\n"
+                        f"📦 <b>Size:</b> {size / (1024 * 1024):.2f} MB\n"
+                        f"🎬 <b>Quality:</b> {html.escape(str(quality))}p | 🔊 <b>Audio:</b> {html.escape(langs_str)}",
+                        parse_mode=ParseMode.HTML, disable_web_page_preview=True,
+                    )
+            except Exception:
+                logger.exception("JioHotstar multi-audio: failed to send completion log")
 
             await status_msg.delete()
 
