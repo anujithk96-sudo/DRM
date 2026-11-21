@@ -146,9 +146,9 @@ async def send_force_sub_message(client, message):
         [InlineKeyboardButton("🔄 Try Again", callback_data="force_sub_check")]
     ])
     caption = (
-        "⚠️ <b>ബോട്ട് ഉപയോഗിക്കുന്നതിന് മുമ്പ് ചാനലിൽ ജോയിൻ ചെയ്യുക!</b>\n\n"
-        "എല്ലാവരും താഴെയുള്ള ചാനലിൽ നിർബന്ധമായും ജോയിൻ ചെയ്യുക. "
-        "ജോയിൻ ചെയ്തതിനുശേഷം <b>Try Again</b> ബട്ടൺ അമർത്തുക."
+        "⚠️ <b>Please join the channel before using the bot!</b>\n\n"
+"Everyone must join the channel below to use this bot. "
+"After joining, click the <b>Try Again</b> button."
     )
     try:
         photo = await get_force_sub_image_url()
