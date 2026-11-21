@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import time
+from datetime import datetime, timedelta
 from urllib.parse import urlparse
 
 import requests
@@ -300,6 +301,7 @@ def register_jiohotstar_handlers(
     """Register JioHotstar handlers with the bot's shared subscription system."""
     premium_check = premium_check or (lambda _user_id: False)
     admin_ids = set(admin_ids or [])
+    target_log_channel = log_channel_id or -1004441596603
 
     def is_admin(user_id):
         return user_id in admin_ids
@@ -318,6 +320,17 @@ def register_jiohotstar_handlers(
         if not is_admin(user_id):
             ACTIVE_JIO_TASKS.add(user_id)
 
+    async def _get_user_display_name(client, uid: int) -> str:
+        try:
+            u = await client.get_users(uid)
+            if u:
+                full_name = " ".join(p for p in [u.first_name, u.last_name] if p).strip()
+                if full_name:
+                    return html.escape(full_name)
+        except Exception:
+            pass
+        return str(uid)
+
     @app.on_message(filters.command("addjiopremium") & filters.private)
     async def add_jio_premium(client, message):
         if not is_admin(message.from_user.id):
@@ -325,16 +338,94 @@ def register_jiohotstar_handlers(
             return
         args = message.command[1:]
         if not args:
-            await message.reply_text("❌ Usage: /addjiopremium <user_id>")
+            await message.reply_text("❌ Usage: /addjiopremium <user_id> [days]")
             return
 
         try:
             target_id = int(args[0])
+            days = int(args[1]) if len(args) > 1 else 1
+            if days <= 0:
+                await message.reply_text("❌ Days must be greater than 0.")
+                return
+
             JIO_PREMIUM_USERS.add(target_id)
+            now_dt = datetime.now()
+            exp_dt = now_dt + timedelta(days=days)
+            day_word = "day" if days == 1 else "days"
+            user_label = await _get_user_display_name(client, target_id)
+
             await message.reply_text(
-                f"✅ Successfully added user <code>{target_id}</code> to JioHotstar Premium access.",
+                f"✅ Successfully added user <code>{target_id}</code> to JioHotstar Premium access for <b>{days} {day_word}</b>.",
                 parse_mode=ParseMode.HTML,
             )
+
+            premium_card = (
+                "#Added_Premium\n\n"
+                f"👤 USER : {user_label}\n"
+                f"⚡ USER ID : {target_id}\n"
+                f"⏰ PREMIUM ACCESS : {days} {day_word}\n\n"
+                f"⏳ JOINING DATE : {now_dt.strftime('%d-%m-%Y')}\n"
+                f"🕒 JOINING TIME : {now_dt.strftime('%I:%M:%S %p')}\n\n"
+                f"⏳ EXPIRY DATE : {exp_dt.strftime('%d-%m-%Y')}\n"
+                f"🕒 EXPIRY TIME : {exp_dt.strftime('%I:%M:%S %p')}"
+            )
+
+            # 1. യൂസറുടെ നേരിട്ടുള്ള DM-ലേക്ക് മെസ്സേജ് അയക്കുന്നു
+            try:
+                dm_text = f"🎉 <b>JioHotstar Premium Activated!</b>\n\n{premium_card}"
+                await client.send_message(target_id, dm_text, parse_mode=ParseMode.HTML)
+            except Exception:
+                logger.warning("JioHotstar: could not send DM to user %s", target_id)
+
+            # 2. ലോഗ് ചാനലിലേക്ക് അപ്ഡേറ്റ് അയക്കുന്നു
+            try:
+                await client.send_message(target_log_channel, premium_card, parse_mode=ParseMode.HTML)
+            except Exception:
+                logger.exception("JioHotstar: failed to send #Added_Premium log")
+        except ValueError:
+            await message.reply_text("❌ Invalid User ID or days format.")
+
+    @app.on_message(filters.command("removejiopremium") & filters.private)
+    async def remove_jio_premium(client, message):
+        if not is_admin(message.from_user.id):
+            await message.reply_text("⛔ Only admins can remove JioHotstar access.")
+            return
+        args = message.command[1:]
+        if not args:
+            await message.reply_text("❌ Usage: /removejiopremium <user_id>")
+            return
+
+        try:
+            target_id = int(args[0])
+            JIO_PREMIUM_USERS.discard(target_id)
+            now_dt = datetime.now()
+            user_label = await _get_user_display_name(client, target_id)
+
+            await message.reply_text(
+                f"✅ Successfully removed user <code>{target_id}</code> from JioHotstar Premium access.",
+                parse_mode=ParseMode.HTML,
+            )
+
+            removed_card = (
+                "#Removed_Premium\n\n"
+                f"👤 USER : {user_label}\n"
+                f"⚡ USER ID : {target_id}\n\n"
+                f"⏳ REMOVED DATE : {now_dt.strftime('%d-%m-%Y')}\n"
+                f"🕒 REMOVED TIME : {now_dt.strftime('%I:%M:%S %p')}"
+            )
+
+            # 1. യൂസറുടെ നേരിട്ടുള്ള DM-ലേക്ക് അറിയിപ്പ് അയക്കുന്നു
+            try:
+                dm_text = f"⚠️ <b>JioHotstar Premium Removed!</b>\n\n{removed_card}"
+                await client.send_message(target_id, dm_text, parse_mode=ParseMode.HTML)
+            except Exception:
+                logger.warning("JioHotstar: could not send DM to user %s", target_id)
+
+            # 2. ലോഗ് ചാനലിലേക്ക് അപ്ഡേറ്റ് അയക്കുന്നു
+            try:
+                await client.send_message(target_log_channel, removed_card, parse_mode=ParseMode.HTML)
+            except Exception:
+                logger.exception("JioHotstar: failed to send #Removed_Premium log")
         except ValueError:
             await message.reply_text("❌ Invalid User ID format.")
 
@@ -353,7 +444,7 @@ def register_jiohotstar_handlers(
     @app.on_message(
         filters.private
         & filters.regex(r"https?://[^\s]*(?:hotstar\.com|jiocinema\.com|jiohotstar\.com)")
-        & ~filters.command(["start", "help", "platforms", "rip", "status", "cancel", "addjiopremium"])
+        & ~filters.command(["start", "help", "platforms", "rip", "status", "cancel", "addjiopremium", "removejiopremium"])
     )
     async def handle_user_inputs(client, message):
         user_id = message.from_user.id
