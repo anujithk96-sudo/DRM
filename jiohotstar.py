@@ -3,6 +3,7 @@ import html
 import logging
 import os
 import re
+import shutil
 import subprocess
 import time
 from urllib.parse import urlparse
@@ -884,9 +885,30 @@ def register_jiohotstar_handlers(
 
         except Exception as e:
             if user_id in CANCEL_REQUESTS or "cancelled" in str(e).lower():
-                await status_msg.edit_text("❌ Task Cancelled successfully!")
+                error_title = "JioHotstar Task Cancelled"
             else:
-                await status_msg.edit_text(f"❌ Download failed: {html.escape(clean_ansi(e))}")
+                error_title = "JioHotstar Download Failed / Error Occurred!"
+            try:
+                if log_channel_id:
+                    await client.send_message(
+                        log_channel_id,
+                        f"⚠️ <b>{error_title}</b>\n\n"
+                        f"👤 <b>User:</b> {html.escape(callback_query.from_user.first_name or 'User')} "
+                        f"(<code>{user_id}</code>)\n"
+                        f"🔗 <b>URL:</b> {html.escape(str(url or 'N/A'))}\n"
+                        f"❗ <b>Error Details:</b> <code>{html.escape(clean_ansi(e)[:2500])}</code>",
+                        parse_mode=ParseMode.HTML,
+                        disable_web_page_preview=True,
+                    )
+            except Exception:
+                logger.exception("JioHotstar: failed to send failure log")
+            try:
+                if error_title.endswith("Cancelled"):
+                    await status_msg.edit_text("❌ Task Cancelled successfully!")
+                else:
+                    await status_msg.edit_text(f"❌ Download failed: {html.escape(clean_ansi(e))}")
+            except Exception:
+                logger.exception("JioHotstar: could not update task status message")
         finally:
             ACTIVE_JIO_TASKS.discard(user_id)
             if filename and os.path.exists(filename):
@@ -1060,22 +1082,45 @@ def register_jiohotstar_handlers(
                 logger.exception("JioHotstar: failed to copy media to database channel")
             try:
                 if log_channel_id:
+                    file_size = os.path.getsize(filename) if filename and os.path.isfile(filename) else 0
                     await client.send_message(
                         log_channel_id,
-                        f"📥 <b>JioHotstar Download</b>\\n👤 {html.escape(callback_query.from_user.first_name or 'User')} "
-                        f"(<code>{user_id}</code>)\\n🔗 {html.escape(url)}\\n📁 {html.escape(file_name)}",
+                        "📥 <b>New Download Completed!</b>\n\n"
+                        f"👤 <b>User:</b> {html.escape(callback_query.from_user.first_name or 'User')} "
+                        f"(<code>{user_id}</code>)\n"
+                        f"🔗 <b>URL:</b> {html.escape(url)}\n"
+                        f"📁 <b>File:</b> {html.escape(file_name)}\n"
+                        f"📦 <b>Size:</b> {file_size / (1024 * 1024):.2f} MB\n"
+                        f"🎬 <b>Quality:</b> {html.escape(str(quality))}p",
                         parse_mode=ParseMode.HTML,
+                        disable_web_page_preview=True,
                     )
             except Exception:
-                logger.exception("JioHotstar: failed to send log message")
+                logger.exception("JioHotstar: failed to send completion log")
 
             await status_msg.delete()
 
         except Exception as e:
             if user_id in CANCEL_REQUESTS or "cancelled" in str(e).lower():
                 await status_msg.edit_text("❌ Task Cancelled successfully!")
+                error_title = "JioHotstar Task Cancelled"
             else:
                 await status_msg.edit_text(f"❌ Download failed: {html.escape(clean_ansi(e))}")
+                error_title = "JioHotstar Download Failed / Error Occurred!"
+            try:
+                if log_channel_id:
+                    await client.send_message(
+                        log_channel_id,
+                        f"⚠️ <b>{error_title}</b>\n\n"
+                        f"👤 <b>User:</b> {html.escape(callback_query.from_user.first_name or 'User')} "
+                        f"(<code>{user_id}</code>)\n"
+                        f"🔗 <b>URL:</b> {html.escape(str(url or 'N/A'))}\n"
+                        f"❗ <b>Error Details:</b> <code>{html.escape(clean_ansi(e)[:2500])}</code>",
+                        parse_mode=ParseMode.HTML,
+                        disable_web_page_preview=True,
+                    )
+            except Exception:
+                logger.exception("JioHotstar: failed to send failure log")
         finally:
             ACTIVE_JIO_TASKS.discard(user_id)
             if filename and os.path.exists(filename):

@@ -323,6 +323,40 @@ def human_bytes(size):
         i += 1
     return f"{size:.2f} {units[i]}"
 
+async def log_download_completed(client, user_id, user_name, url, file_path, quality="Best / HD"):
+    """Send a consistent successful-download record to the configured log channel."""
+    try:
+        filename = os.path.basename(file_path) if file_path else "Unknown file"
+        size = os.path.getsize(file_path) if file_path and os.path.isfile(file_path) else 0
+        message = (
+            "📥 <b>New Download Completed!</b>\n\n"
+            f"👤 <b>User:</b> {html.escape(str(user_name or 'User'))} "
+            f"(<code>{int(user_id)}</code>)\n"
+            f"🔗 <b>URL:</b> {html.escape(str(url or 'N/A'))}\n"
+            f"📁 <b>File:</b> {html.escape(filename)}\n"
+            f"📦 <b>Size:</b> {human_bytes(size)}\n"
+            f"🎬 <b>Quality:</b> {html.escape(str(quality or 'N/A'))}"
+        )
+        await client.send_message(LOG_CHANNEL_ID, message, parse_mode="html", disable_web_page_preview=True)
+    except Exception:
+        logging.exception("Could not send download-completed log")
+
+
+async def log_download_error(client, user_id, user_name, url, error, service="Download"):
+    """Send a consistent failure record to the configured log channel."""
+    try:
+        message = (
+            f"⚠️ <b>{html.escape(str(service))} Failed / Error Occurred!</b>\n\n"
+            f"👤 <b>User:</b> {html.escape(str(user_name or 'User'))} "
+            f"(<code>{int(user_id)}</code>)\n"
+            f"🔗 <b>URL:</b> {html.escape(str(url or 'N/A'))}\n"
+            f"❗ <b>Error Details:</b> <code>{html.escape(str(error)[:2500])}</code>"
+        )
+        await client.send_message(LOG_CHANNEL_ID, message, parse_mode="html", disable_web_page_preview=True)
+    except Exception:
+        logging.exception("Could not send download-error log")
+
+
 def get_youtube_cookie_file():
     return "youtube_cookies.txt" if os.path.isfile("youtube_cookies.txt") else None
 
@@ -1084,6 +1118,7 @@ async def callback_handler(client: Client, callback_query: CallbackQuery):
                         "❌ No photos found!\n\n"
                         "Check the Instagram link or update yt-dlp."
                     )
+                    await log_download_error(client, user_id, callback_query.from_user.first_name, url, "Instagram returned no photos", "Instagram Photo Download")
                     return
 
                 await status.edit_text(
@@ -1120,9 +1155,12 @@ async def callback_handler(client: Client, callback_query: CallbackQuery):
                             pass
 
                 await status.edit_text("✅ Instagram Photo Download Completed!")
+                if images:
+                    await log_download_completed(client, user_id, callback_query.from_user.first_name, url, images[0], "Photo / Image")
 
         except Exception as e:
             await status.edit_text(f"❌ Photo Download Failed!\n\n{str(e)[:2500]}")
+            await log_download_error(client, user_id, callback_query.from_user.first_name, url, e, "Instagram Photo Download")
         return
 
     elif data.startswith("ytdl_"):
@@ -1437,6 +1475,8 @@ async def process_telegram_link(client, status_msg, user_id, user_name, link, cu
         except Exception as db_err:
             logging.error(f"Failed to forward to Database Channel: {db_err}")
 
+        await log_download_completed(client, user_id, user_name, link, downloaded_file, quality_str)
+
         if downloaded_file and os.path.exists(downloaded_file):
             os.remove(downloaded_file)
         if auto_thumb_path and os.path.exists(auto_thumb_path):
@@ -1447,6 +1487,7 @@ async def process_telegram_link(client, status_msg, user_id, user_name, link, cu
         await status_msg.delete()
 
     except Exception as e:
+        await log_download_error(client, user_id, user_name, link, e, "Telegram Link Download")
         await status_msg.edit_text(f"❌ **Telegram Download/Upload Failed!**\n\n**Reason:** `{str(e)}`")
         if downloaded_file and os.path.exists(downloaded_file):
             os.remove(downloaded_file)
@@ -1667,6 +1708,7 @@ async def process_cloud_link(client, message, user_id, user_name, service, url):
             except Exception as db_error:
                 logging.error("Cloud download database copy failed: %s", db_error)
 
+            await log_download_completed(client, user_id, user_name, url, file_path, "Cloud / Best")
             sent_count += 1
 
         await status_msg.edit_text(
@@ -1675,12 +1717,20 @@ async def process_cloud_link(client, message, user_id, user_name, service, url):
 
     except Exception as error:
         if user_id in CANCEL_REQUESTS or cancel_event.is_set() or "cancel" in str(error).lower():
-            await status_msg.edit_text("❌ **Task Cancelled.**")
+            await log_download_error(client, user_id, user_name, url, error, f"{service.upper()} Download Cancelled")
+            try:
+                await status_msg.edit_text("❌ **Task Cancelled.**")
+            except Exception:
+                logging.exception("Could not update cancelled cloud-download status")
         else:
             logging.exception("%s download failed", service.upper())
-            await status_msg.edit_text(
-                f"❌ **{service.upper()} Download Failed!**\n\n**Reason:** `{html.escape(str(error)[:700])}`"
-            )
+            await log_download_error(client, user_id, user_name, url, error, f"{service.upper()} Download")
+            try:
+                await status_msg.edit_text(
+                    f"❌ **{service.upper()} Download Failed!**\n\n**Reason:** `{html.escape(str(error)[:700])}`"
+                )
+            except Exception:
+                logging.exception("Could not update failed cloud-download status")
     finally:
         cancel_event.set()
         shutil.rmtree(task_dir, ignore_errors=True)
@@ -1814,6 +1864,7 @@ async def auto_media_link(client: Client, message: Message):
 
         except Exception as e:
             logging.exception("YouTube quality extraction error: %s", e)
+            await log_download_error(client, user_id, message.from_user.first_name, url, e, "YouTube Link / Format Extraction")
 
             await status_msg.edit_text(
                 "❌ Could not fetch available YouTube formats.\n\n"
@@ -2223,6 +2274,9 @@ async def process_download(client, status_msg, user_id, user_name, url, custom_n
             except Exception as db_err:
                 logging.error(f"Failed to forward to Database Channel: {db_err}")
 
+        for completed_path in downloaded_files:
+            await log_download_completed(client, user_id, user_name, url, completed_path, display_quality)
+
         for f_p in downloaded_files:
             if os.path.exists(f_p):
                 os.remove(f_p)
@@ -2236,16 +2290,7 @@ async def process_download(client, status_msg, user_id, user_name, url, custom_n
         await status_msg.delete()
 
     except Exception as e:
-        error_msg = (
-            f"⚠️ <b>Download Failed / Error Occurred!</b>\n\n"
-            f"<b>User:</b> {user_name} (`{user_id}`)\n"
-            f"<b>URL:</b> `{url}`\n"
-            f"<b>Error Details:</b> `{str(e)}`"
-        )
-        try:
-            await client.send_message(chat_id=LOG_CHANNEL_ID, text=error_msg)
-        except Exception:
-            pass
+        await log_download_error(client, user_id, user_name, url, e, "Download")
         
         try:
             await status_msg.edit_text(f"❌ **Task Cancelled / Failed!**\n\n**Reason:** `{str(e)}`")
