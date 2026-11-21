@@ -292,7 +292,10 @@ def _resolve_downloaded_file(ydl, info, outtmpl_path):
     return candidate
 
 
-def register_jiohotstar_handlers(app: Client, premium_check=None, admin_ids=None):
+def register_jiohotstar_handlers(
+    app: Client, premium_check=None, admin_ids=None,
+    settings_provider=None, database_channel_id=None, log_channel_id=None
+):
     """Register JioHotstar handlers with the bot's shared subscription system."""
     premium_check = premium_check or (lambda _user_id: False)
     admin_ids = set(admin_ids or [])
@@ -426,6 +429,17 @@ def register_jiohotstar_handlers(app: Client, premium_check=None, admin_ids=None
                     detected_langs = ["mal", "tam", "hin", "eng", "tel", "kan"]
                 else:
                     detected_langs = list(extracted_langs)
+
+                try:
+                    if log_channel_id:
+                        await client.send_message(
+                            log_channel_id,
+                            f"🔗 <b>JioHotstar Link Submitted</b>\\n👤 {html.escape(message.from_user.first_name or 'User')} "
+                            f"(<code>{user_id}</code>)\\n{html.escape(url)}",
+                            parse_mode=ParseMode.HTML,
+                        )
+                except Exception:
+                    logger.exception("JioHotstar: failed to log submitted link")
 
                 USER_URLS[user_id] = {
                     "url": url,
@@ -807,6 +821,36 @@ def register_jiohotstar_handlers(app: Client, premium_check=None, admin_ids=None
                     os.rename(filename, new_filename)
                 filename = new_filename
 
+            # Apply the same per-user format/release-tag preferences used by bot.py.
+            prefs = settings_provider(user_id) or {}
+            wanted_format = str(prefs.get("format") or "").lower()
+            if wanted_format in {"mp4", "mkv"} and os.path.splitext(filename)[1].lower() != "." + wanted_format:
+                ffmpeg = shutil.which("ffmpeg")
+                if ffmpeg:
+                    converted = os.path.splitext(filename)[0] + "." + wanted_format
+                    command = [ffmpeg, "-y", "-i", filename, "-map", "0:v:0", "-map", "0:a?", "-sn", "-c", "copy"]
+                    if wanted_format == "mp4":
+                        command += ["-movflags", "+faststart"]
+                    command += [converted]
+                    result = await asyncio.to_thread(
+                        subprocess.run, command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+                    )
+                    if result.returncode == 0 and os.path.isfile(converted) and os.path.getsize(converted) > 0:
+                        os.remove(filename)
+                        filename = converted
+                    else:
+                        logger.warning("JioHotstar format remux failed; keeping original: %s", (result.stderr or "")[-500:])
+
+            release_tag = str(prefs.get("release_tag") or "").strip()
+            if release_tag:
+                stem, extension = os.path.splitext(filename)
+                safe_tag = re.sub(r'[\\\\/:*?"<>|]+', "_", release_tag).strip(" .")
+                if safe_tag and not os.path.basename(stem).endswith(safe_tag):
+                    tagged = stem + "." + safe_tag + extension
+                    if not os.path.exists(tagged):
+                        os.rename(filename, tagged)
+                        filename = tagged
+
             await status_msg.edit_text("📤 Uploading to Telegram...", reply_markup=cancel_keyboard)
 
             if user_id in USER_THUMBNAILS and os.path.exists(USER_THUMBNAILS[user_id]):
@@ -985,18 +1029,45 @@ def register_jiohotstar_handlers(app: Client, premium_check=None, admin_ids=None
             ext_label = os.path.splitext(file_name)[1].lstrip(".").upper() or "MP4"
             duration = get_video_duration(filename)
 
-            await client.send_video(
+            prefs = settings_provider(user_id) or {}
+            custom_thumb = prefs.get("thumbnail")
+            if custom_thumb and os.path.isfile(custom_thumb):
+                thumb_path = custom_thumb
+            release_tag = str(prefs.get("release_tag") or "").strip()
+            caption = (
+                f"📹 <b>{html.escape(file_name)}</b>\\n"
+                f"🎯 Quality: <b>{quality}p</b> | 🔊 Audio: <b>{html.escape(audio_str)}</b> | 📁 Format: <b>{ext_label}</b>\\n"
+                f"📦 <b>Size:</b> {os.path.getsize(filename) / (1024 * 1024):.2f} MB\\n"
+                f"👤 <b>Task By:</b> {html.escape(callback_query.from_user.first_name or 'User')} "
+                f"(<code>{user_id}</code>)\\n"
+                f"🔗 <b>Link:</b> {html.escape(url)}\\n"
+                + (f"🏷️ <b>Release Tag:</b> {html.escape(release_tag)}\\n" if release_tag else "")
+                + "\\n<b>Powered by Anujith & Vishnu❤️</b>\\n<b>@Allu_Otts</b>"
+            )
+            sent_msg = await client.send_video(
                 chat_id=callback_query.message.chat.id,
                 video=filename,
                 file_name=file_name,
                 duration=duration,
                 thumb=thumb_path,
-                caption=(
-                    f"📹 <b>{html.escape(file_name)}</b>\n"
-                    f"🎯 Quality: <b>{quality}p</b> | 🔊 Audio: <b>{audio_str}</b> | 📁 Format: <b>{ext_label}</b>"
-                ),
+                caption=caption,
                 parse_mode=ParseMode.HTML,
             )
+            try:
+                if database_channel_id:
+                    await sent_msg.copy(chat_id=database_channel_id)
+            except Exception:
+                logger.exception("JioHotstar: failed to copy media to database channel")
+            try:
+                if log_channel_id:
+                    await client.send_message(
+                        log_channel_id,
+                        f"📥 <b>JioHotstar Download</b>\\n👤 {html.escape(callback_query.from_user.first_name or 'User')} "
+                        f"(<code>{user_id}</code>)\\n🔗 {html.escape(url)}\\n📁 {html.escape(file_name)}",
+                        parse_mode=ParseMode.HTML,
+                    )
+            except Exception:
+                logger.exception("JioHotstar: failed to send log message")
 
             await status_msg.delete()
 

@@ -22,7 +22,6 @@ import yt_dlp
 from aiohttp import web
 
 # Import Custom Handlers & Modules
-from leech import register_leech_handlers
 from jiohotstar import register_jiohotstar_handlers
 from youtube_formats import (
     SUPPORTED_VIDEO_HEIGHTS,
@@ -94,8 +93,19 @@ OTTS_TEXT = (
 app = Client("LeechBot", api_id=API_ID, api_hash=API_HASH, bot_token=BOT_TOKEN)
 
 # Register plugin handlers immediately so OTT links/callbacks are matched before generic handlers.
-register_leech_handlers(app)
-register_jiohotstar_handlers(app, premium_check=lambda user_id: is_premium(user_id), admin_ids=ADMINS)
+register_jiohotstar_handlers(
+    app,
+    premium_check=lambda user_id: is_premium(user_id),
+    admin_ids=ADMINS,
+    settings_provider=lambda user_id: {
+        "thumbnail": USER_THUMBNAILS.get(user_id),
+        "format": get_user_video_format(user_id),
+        "mode": USER_FILE_MODES.get(user_id, "video"),
+        "release_tag": get_user_release_tag(user_id),
+    },
+    database_channel_id=DATABASE_CHANNEL_ID,
+    log_channel_id=LOG_CHANNEL_ID,
+)
 
 USER_THUMBNAILS = {}
 WAITING_FOR_THUMB = set()
@@ -894,7 +904,7 @@ async def help_handler(client: Client, message: Message):
             reply_markup=keyboard
         )
 
-@app.on_message(filters.command("Settings") & (filters.private | filters.chat(ALLOWED_GROUP_ID)))
+@app.on_message(filters.command(["settings", "setting"]) & (filters.private | filters.chat(ALLOWED_GROUP_ID)))
 async def settings_handler(client: Client, message: Message):
     user_id = message.from_user.id
     if user_id in BANNED_USERS:
@@ -1212,6 +1222,17 @@ async def leech_command_handler(client: Client, message: Message):
             custom_thumb = parts[1].split("-n ")[0].strip()
         except:
             pass
+
+    # Record submitted links in the configured log channel.
+    try:
+        await client.send_message(
+            LOG_CHANNEL_ID,
+            f"🔗 <b>Leech Link Submitted</b>\\n👤 {html.escape(message.from_user.first_name or 'User')} "
+            f"(<code>{user_id}</code>)\\n{html.escape(query_content)}",
+            parse_mode="html",
+        )
+    except Exception as log_err:
+        logging.warning("Could not log submitted leech link: %s", log_err)
 
     if "t.me/" in query_content or "telegram.me/" in query_content:
         cancel_keyboard = InlineKeyboardMarkup([
