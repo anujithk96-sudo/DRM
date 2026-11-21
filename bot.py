@@ -778,167 +778,109 @@ async def redeem_code(client, message):
 
 @app.on_message(filters.command("addpremium") & (filters.private | filters.chat(ALLOWED_GROUP_ID)))
 async def add_premium_handler(client: Client, message: Message):
-    if not message.from_user or message.from_user.id not in ADMINS:
+    if message.from_user.id != ADMIN_ID:
         await message.reply_text("❌ You are not authorized to use this command!")
         return
 
-    if len(message.command) < 3:
+    if len(message.command) < 4:
         await message.reply_text(
-            "❌ <b>Usage:</b> <code>/addpremium user_id time</code>\\n\\n"
-            "<b>Examples:</b>\\n"
-            "<code>/addpremium 123456789 1 day</code>\\n"
-            "<code>/addpremium 123456789 1 hour</code>\\n"
-            "<code>/addpremium 123456789 1 min</code>\\n"
-            "<code>/addpremium 123456789 1 month</code>\\n"
-            "<code>/addpremium 123456789 1 year</code>",
-            parse_mode="html"
+            "❌ **Usage:** `/addpremium <user_id> <duration>`\n\n"
+            "**Examples:**\n"
+            "`/addpremium 123456789 1 day`\n"
+            "`/addpremium 123456789 1 hour`\n"
+            "`/addpremium 123456789 1 month`\n"
+            "`/addpremium 123456789 1 year`\n\n"
+            "Duration units: hour(s), day(s), month(s) (30 days), year(s) (365 days)."
         )
         return
 
     try:
         target_user_id = int(message.command[1])
-        duration_text = " ".join(message.command[2:]).strip().lower()
-        match = re.fullmatch(r"(\\d+)\\s*(day|days|hour|hours|min|mins|minute|minutes|month|months|year|years)", duration_text)
-        if not match:
-            await message.reply_text(
-                "❌ Invalid time format. Example: <code>/addpremium 123456789 1 day</code>",
-                parse_mode="html"
-            )
-            return
-
-        amount = int(match.group(1))
-        unit = match.group(2)
+        amount = int(message.command[2])
+        unit = message.command[3].lower()
         if amount <= 0:
-            await message.reply_text("❌ Time must be greater than zero.")
+            await message.reply_text("❌ Duration must be greater than zero.")
+            return
+        if unit in ("h", "hr", "hrs", "hour", "hours"):
+            seconds = amount * 60 * 60
+            duration_text = f"{amount} hour(s)"
+        elif unit in ("d", "day", "days"):
+            seconds = amount * 24 * 60 * 60
+            duration_text = f"{amount} day(s)"
+        elif unit in ("m", "month", "months"):
+            seconds = amount * 30 * 24 * 60 * 60
+            duration_text = f"{amount} month(s)"
+        elif unit in ("y", "yr", "year", "years"):
+            seconds = amount * 365 * 24 * 60 * 60
+            duration_text = f"{amount} year(s)"
+        else:
+            await message.reply_text("❌ Invalid duration unit. Use hour, day, month, or year.")
             return
 
-        now = datetime.now(pytz.timezone("Asia/Kolkata"))
-        if unit in ("day", "days"):
-            expiry_dt = now + timedelta(days=amount)
-            duration_label = f"{amount} day" + ("s" if amount != 1 else "")
-        elif unit in ("hour", "hours"):
-            expiry_dt = now + timedelta(hours=amount)
-            duration_label = f"{amount} hour" + ("s" if amount != 1 else "")
-        elif unit in ("min", "mins", "minute", "minutes"):
-            expiry_dt = now + timedelta(minutes=amount)
-            duration_label = f"{amount} min" + ("s" if amount != 1 else "")
-        elif unit in ("month", "months"):
-            expiry_dt = now + timedelta(days=30 * amount)
-            duration_label = f"{amount} month" + ("s" if amount != 1 else "")
-        else:
-            expiry_dt = now + timedelta(days=365 * amount)
-            duration_label = f"{amount} year" + ("s" if amount != 1 else "")
-
-        expiry_time = expiry_dt.timestamp()
+        expiry_time = time.time() + seconds
         PREMIUM_USERS[target_user_id] = expiry_time
-
-        try:
-            target_user = await client.get_users(target_user_id)
-            display_name = html.escape(target_user.first_name or str(target_user_id))
-            username = target_user.username
-            user_label = f"@{html.escape(username)}" if username else display_name
-        except Exception:
-            target_user = None
-            display_name = str(target_user_id)
-            user_label = display_name
-
-        joining_date = now.strftime("%d-%m-%Y")
-        joining_time = now.strftime("%I:%M:%S %p")
-        expiry_date = expiry_dt.strftime("%d-%m-%Y")
-        expiry_time_text = expiry_dt.strftime("%I:%M:%S %p")
-
+        expiry_text = datetime.fromtimestamp(expiry_time, pytz.timezone("Asia/Kolkata")).strftime("%d-%m-%Y %I:%M %p IST")
         success_text = (
-            "✅ <b>PREMIUM ADDED SUCCESSFULLY</b>\n\n"
-            f"👤 <b>USER :</b> {user_label}\n"
-            f"⚡ <b>USER ID :</b> <code>{target_user_id}</code>\n"
-            f"⏰ <b>PREMIUM ACCESS :</b> {html.escape(duration_label)}\n\n"
-            f"⌛ <b>JOINING DATE :</b> {joining_date}\n"
-            f"🕒 <b>JOINING TIME :</b> {joining_time}\n\n"
-            f"⌛ <b>EXPIRY DATE :</b> {expiry_date}\n"
-            f"🕒 <b>EXPIRY TIME :</b> {expiry_time_text}"
+            "🎉 **Premium Added Successfully!**\n\n"
+            f"👤 User ID: `{target_user_id}`\n"
+            f"⏳ Duration: `{duration_text}`\n"
+            f"⌛ Expiry: `{expiry_text}`"
         )
-        thank_you_text = (
-            f"👋 <b>HEY {user_label},</b>\\n"
-            "THANK YOU FOR PURCHASING PREMIUM.\\n"
-            "ENJOY !! ✨🎉\\n\\n"
-            f"⏰ <b>PREMIUM ACCESS :</b> {html.escape(duration_label)}\\n"
-            f"⌛ <b>JOINING DATE :</b> {joining_date}\\n"
-            f"🕒 <b>JOINING TIME :</b> {joining_time}\\n\\n"
-            f"⌛ <b>EXPIRY DATE :</b> {expiry_date}\\n"
-            f"🕒 <b>EXPIRY TIME :</b> {expiry_time_text}"
-        )
-
-        await message.reply_text(
-            f"✅ Successfully added user <code>{target_user_id}</code> to Premium for <b>{html.escape(duration_label)}</b>.",
-            parse_mode="html"
-        )
-
+        await message.reply_text(success_text)
         try:
-            await client.send_message(LOG_CHANNEL_ID, success_text, parse_mode="html", disable_web_page_preview=True)
-        except Exception as log_error:
-            logging.error(f"Failed to send premium-added log: {log_error}")
-
-        try:
-            await client.send_message(target_user_id, thank_you_text, parse_mode="html", disable_web_page_preview=True)
+            await client.send_message(target_user_id, success_text)
         except Exception as dm_error:
-            logging.warning(f"Could not DM premium user {target_user_id}: {dm_error}")
-
+            logging.warning("Could not DM premium user %s: %s", target_user_id, dm_error)
         try:
-            await client.send_message(message.from_user.id, success_text, parse_mode="html", disable_web_page_preview=True)
-        except Exception as admin_dm_error:
-            logging.warning(f"Could not DM premium admin: {admin_dm_error}")
-
+            await client.send_message(
+                LOG_CHANNEL_ID,
+                "🟢 **Premium User Added**\n\n"
+                f"👤 User ID: `{target_user_id}`\n"
+                f"🛠 Added by: {message.from_user.mention} (`{message.from_user.id}`)\n"
+                f"⏳ Duration: `{duration_text}`\n"
+                f"⌛ Expiry: `{expiry_text}`"
+            )
+        except Exception as log_error:
+            logging.error("Could not send premium-add log: %s", log_error)
     except Exception as e:
-        await message.reply_text(f"❌ Failed to add premium! Error: <code>{html.escape(str(e))}</code>", parse_mode="html")
-
+        await message.reply_text(f"❌ Failed to add premium! Error: `{str(e)}`")
 
 @app.on_message(filters.command("removepremium") & (filters.private | filters.chat(ALLOWED_GROUP_ID)))
 async def remove_premium_handler(client: Client, message: Message):
-    if not message.from_user or message.from_user.id not in ADMINS:
+    if message.from_user.id != ADMIN_ID:
         await message.reply_text("❌ You are not authorized to use this command!")
         return
 
     if len(message.command) < 2:
-        await message.reply_text("❌ Usage: <code>/removepremium user_id</code>", parse_mode="html")
+        await message.reply_text(
+            "❌ **Usage:** `/removepremium <user_id>`\n\n"
+            "**Example:** `/removepremium 123456789`"
+        )
         return
 
     try:
         target_user_id = int(message.command[1])
         if target_user_id in PREMIUM_USERS:
             del PREMIUM_USERS[target_user_id]
+            success_text = f"🛑 **Premium Removed**\n\n👤 User ID: `{target_user_id}`\nPremium access has been removed."
+            await message.reply_text(success_text)
             try:
-                target_user = await client.get_users(target_user_id)
-                username = target_user.username
-                user_label = f"@{html.escape(username)}" if username else html.escape(target_user.first_name or str(target_user_id))
-            except Exception:
-                user_label = str(target_user_id)
-
-            removed_text = (
-                "❌ <b>PREMIUM REMOVED SUCCESSFULLY</b>\\n\\n"
-                f"👤 <b>USER :</b> {user_label}\\n"
-                f"⚡ <b>USER ID :</b> <code>{target_user_id}</code>\\n"
-                "Premium access has been removed."
-            )
-            await message.reply_text(
-                f"✅ Successfully removed user <code>{target_user_id}</code> from Premium!",
-                parse_mode="html"
-            )
-            try:
-                await client.send_message(LOG_CHANNEL_ID, removed_text, parse_mode="html", disable_web_page_preview=True)
-            except Exception as log_error:
-                logging.error(f"Failed to send premium-removed log: {log_error}")
-            try:
-                await client.send_message(target_user_id, removed_text, parse_mode="html", disable_web_page_preview=True)
+                await client.send_message(target_user_id, success_text)
             except Exception as dm_error:
-                logging.warning(f"Could not DM premium user {target_user_id} after removal: {dm_error}")
+                logging.warning("Could not DM removed premium user %s: %s", target_user_id, dm_error)
             try:
-                await client.send_message(message.from_user.id, removed_text, parse_mode="html", disable_web_page_preview=True)
-            except Exception as admin_dm_error:
-                logging.warning(f"Could not DM premium admin after removal: {admin_dm_error}")
+                await client.send_message(
+                    LOG_CHANNEL_ID,
+                    "🔴 **Premium User Removed**\n\n"
+                    f"👤 User ID: `{target_user_id}`\n"
+                    f"🛠 Removed by: {message.from_user.mention} (`{message.from_user.id}`)"
+                )
+            except Exception as log_error:
+                logging.error("Could not send premium-remove log: %s", log_error)
         else:
             await message.reply_text("⚠️ This user is not in the premium list.")
     except Exception as e:
-        await message.reply_text(f"❌ Failed to remove premium! Error: <code>{html.escape(str(e))}</code>", parse_mode="html")
+        await message.reply_text(f"❌ Failed to remove premium! Error: `{str(e)}`")
 
 @app.on_message((filters.command("plan") | filters.command("plans")) & (filters.private | filters.chat(ALLOWED_GROUP_ID)))
 async def plan_command_handler(client: Client, message: Message):
