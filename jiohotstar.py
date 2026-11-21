@@ -894,9 +894,12 @@ def register_jiohotstar_handlers(
 
         lang_filters = "".join([f"[language!={l}]" for l in selected_langs])
         preferred_audio = "/".join([f"bestaudio[language*={l}]" for l in selected_langs])
+        # Use a single audio selector with graceful fallbacks. The previous
+        # selector appended a second +bestaudio stream after the parenthesized
+        # audio choice, which can make yt-dlp reject the requested format.
         format_str = (
             f"bestvideo[height<={quality}]+({preferred_audio}/bestaudio[ext=m4a]/bestaudio)"
-            f"+bestaudio{lang_filters}/best[height<={quality}]/best"
+            f"/best[height<={quality}]/best"
         )
         outtmpl_path = "downloads/%(title)s.%(ext)s"
 
@@ -1128,10 +1131,16 @@ def register_jiohotstar_handlers(
         )
 
         if selected_audio == "all":
-            format_str = f"bestvideo[height<={quality}]+bestaudio/best[height<={quality}]/best"
-        else:
             format_str = (
-                f"bestvideo[height<={quality}]+bestaudio[language={selected_audio}]"
+                f"bestvideo[height<={quality}]+bestaudio"
+                f"/best[height<={quality}]/best"
+            )
+        else:
+            # Prefer the requested language, but don't fail if this title's
+            # audio metadata uses a different language tag or has one track.
+            format_str = (
+                f"bestvideo[height<={quality}]+bestaudio[language*={selected_audio}]"
+                f"/bestvideo[height<={quality}]+bestaudio"
                 f"/best[height<={quality}]/best"
             )
 
