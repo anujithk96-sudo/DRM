@@ -186,7 +186,7 @@ async def force_subscribe_retry_callback(client, query):
             pass
         await client.send_message(
             user.id,
-            "✅ <b>നിങ്ങൾ ചാനലിൽ വിജയകരമായി ജോയിൻ ചെയ്തിട്ടുണ്ട്. ഇനി ബോട്ട് ഉപയോഗിക്കാം!</b>"
+            "✅ <b>You have successfully joined the channel. You can now use the bot!</b>"
         )
     else:
         await query.answer(
