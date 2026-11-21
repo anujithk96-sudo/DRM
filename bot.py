@@ -15,7 +15,7 @@ import html
 import json
 from datetime import datetime, timedelta
 from urllib.parse import urlparse
-from pyrogram import Client, filters, idle
+from pyrogram import Client, filters, idle, StopPropagation
 from pyrogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery, ReplyKeyboardMarkup, KeyboardButton, ReplyKeyboardRemove, InputMediaPhoto
 from pyrogram.errors import UserNotParticipant
 import yt_dlp
@@ -91,6 +91,109 @@ OTTS_TEXT = (
 )
 
 app = Client("LeechBot", api_id=API_ID, api_hash=API_HASH, bot_token=BOT_TOKEN)
+
+
+# Force Subscribe: users must join the official updates channel before using the bot.
+FORCE_SUB_CHANNEL = "@Allu_Otts"
+FORCE_SUB_CHANNEL_URL = "https://t.me/Allu_Otts"
+FORCE_SUB_IMAGE_URL = "https://ibb.co/Tqc32x6v"
+_force_sub_direct_image_url = None
+
+async def get_force_sub_image_url():
+    """Resolve the ImgBB page to its direct image URL for Telegram sendPhoto."""
+    global _force_sub_direct_image_url
+    if _force_sub_direct_image_url:
+        return _force_sub_direct_image_url
+    try:
+        timeout = aiohttp.ClientTimeout(total=15)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.get(FORCE_SUB_IMAGE_URL) as response:
+                page = await response.text()
+        meta = re.search(
+            r"""<meta[^>]*property=["']og:image["'][^>]*>""",
+            page,
+            flags=re.IGNORECASE
+        )
+        if meta:
+            content = re.search(
+                r"""content=["']([^"']+)["']""",
+                meta.group(0),
+                flags=re.IGNORECASE
+            )
+            if content:
+                _force_sub_direct_image_url = html.unescape(content.group(1))
+                return _force_sub_direct_image_url
+    except Exception as e:
+        logging.warning("Could not resolve Force Subscribe image URL: %s", e)
+    return FORCE_SUB_IMAGE_URL
+
+async def is_force_subscribed(client, user_id):
+    try:
+        member = await client.get_chat_member(FORCE_SUB_CHANNEL, user_id)
+        status = str(member.status).upper().split(".")[-1]
+        if status == "RESTRICTED":
+            return bool(getattr(member, "is_member", False))
+        return status in ("OWNER", "ADMINISTRATOR", "MEMBER")
+    except UserNotParticipant:
+        return False
+    except Exception as e:
+        logging.warning("Force Subscribe check failed for %s: %s", user_id, e)
+        return False
+
+async def send_force_sub_message(client, message):
+    keyboard = InlineKeyboardMarkup([
+        [InlineKeyboardButton("ALLU OTT Update Channel", url=FORCE_SUB_CHANNEL_URL)],
+        [InlineKeyboardButton("🔄 Try Again", callback_data="force_sub_check")]
+    ])
+    caption = (
+        "⚠️ <b>ബോട്ട് ഉപയോഗിക്കുന്നതിന് മുമ്പ് ചാനലിൽ ജോയിൻ ചെയ്യുക!</b>\n\n"
+        "എല്ലാവരും താഴെയുള്ള ചാനലിൽ നിർബന്ധമായും ജോയിൻ ചെയ്യുക. "
+        "ജോയിൻ ചെയ്തതിനുശേഷം <b>Try Again</b> ബട്ടൺ അമർത്തുക."
+    )
+    try:
+        photo = await get_force_sub_image_url()
+        await message.reply_photo(photo=photo, caption=caption, reply_markup=keyboard)
+    except Exception as e:
+        logging.warning("Force Subscribe photo send failed: %s", e)
+        await message.reply_text(caption, reply_markup=keyboard)
+
+@app.on_message(
+    (filters.private | filters.chat(ALLOWED_GROUP_ID)) & ~filters.service,
+    group=-1
+)
+async def force_subscribe_message_guard(client, message):
+    user = message.from_user
+    if not user or user.is_bot:
+        return
+    if user.id in BANNED_USERS:
+        raise StopPropagation
+    if await is_force_subscribed(client, user.id):
+        return
+    await send_force_sub_message(client, message)
+    raise StopPropagation
+
+@app.on_callback_query(filters.regex("^force_sub_check$"), group=-1)
+async def force_subscribe_retry_callback(client, query):
+    user = query.from_user
+    if not user:
+        await query.answer("Unable to verify your account.", show_alert=True)
+        return
+    if await is_force_subscribed(client, user.id):
+        await query.answer("✅ Subscription verified!")
+        try:
+            await query.message.delete()
+        except Exception:
+            pass
+        await client.send_message(
+            user.id,
+            "✅ <b>നിങ്ങൾ ചാനലിൽ വിജയകരമായി ജോയിൻ ചെയ്തിട്ടുണ്ട്. ഇനി ബോട്ട് ഉപയോഗിക്കാം!</b>"
+        )
+    else:
+        await query.answer(
+            "❌ ആദ്യം ALLU OTT Update Channel-ൽ ജോയിൻ ചെയ്യുക.",
+            show_alert=True
+        )
+
 
 # Register plugin handlers immediately so OTT links/callbacks are matched before generic handlers.
 register_jiohotstar_handlers(
