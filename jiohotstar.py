@@ -801,14 +801,19 @@ def register_jiohotstar_handlers(
             reply_markup=cancel_keyboard,
         )
 
-        audio_selector = "+".join([f"bestaudio[language={l}]" for l in selected_langs])
-        format_str = f"bestvideo[height<={quality}]+({audio_selector})/best[height<={quality}]/best"
+        lang_filters = "".join([f"[language!={l}]" for l in selected_langs])
+        preferred_audio = "/".join([f"bestaudio[language*={l}]" for l in selected_langs])
+        format_str = (
+            f"bestvideo[height<={quality}]+({preferred_audio}/bestaudio[ext=m4a]/bestaudio)"
+            f"+bestaudio{lang_filters}/best[height<={quality}]/best"
+        )
         outtmpl_path = "downloads/%(title)s.%(ext)s"
 
         ydl_opts = {
             "format": format_str,
             "outtmpl": outtmpl_path,
             "noplaylist": True,
+            "merge_output_format": "mkv",
             "progress_hooks": [
                 get_progress_hook(client, status_msg, user_id, f"Downloading {quality}p Video")
             ],
