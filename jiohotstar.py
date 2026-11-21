@@ -908,7 +908,8 @@ def register_jiohotstar_handlers(
                 thumb=thumb_path,
                 caption=(
                     f"📹 <b>{html.escape(file_name)}</b>\n"
-                    f"🎯 Quality: <b>{quality}p</b> | 🔊 Audio: <b>{langs_str}</b> | 📁 Format: <b>{ext_label}</b>"
+                    f"🎯 Quality: <b>{quality}p</b> | 🔊 Audio: <b>{langs_str}</b> | 📁 Format: <b>{ext_label}</b>\n\n"
+                    f"<b>Powered by Anujith & Vishnu❤️</b>\n<b>@Allu_Otts</b>"
                 ),
                 parse_mode=ParseMode.HTML,
             )
