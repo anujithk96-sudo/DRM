@@ -16,23 +16,39 @@ from google.auth.transport.requests import Request
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
 
+try:
+    from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+except Exception:
+    InlineKeyboardButton = None
+    InlineKeyboardMarkup = None
+
 LOGGER = logging.getLogger(__name__)
 SCOPES = ["https://www.googleapis.com/auth/drive.file"]
 DEFAULT_FOLDER_ID = "1-Oes2Qw6cMmVNUMncRUBE1bPwcQ8Pd91"
 DEFAULT_TOKEN_PATH = "token.pickle"
+DEFAULT_BANNER_PATH = "gdrive_banner.jpg"
+DEFAULT_BANNER_URL = "https://ibb.co/sd3vrLGx"
 
 
 class GoogleDriveUploadError(RuntimeError):
     pass
 
 
-def _resolve_token_path(token_path: Optional[str] = None) -> Path:
-    raw = (
-        token_path
-        or os.environ.get("GDRIVE_TOKEN_PATH", "")
-        or os.environ.get("GOOGLE_DRIVE_TOKEN_PATH", "")
-        or DEFAULT_TOKEN_PATH
-    ).strip()
+def _resolve_file(
+    path_value: Optional[str],
+    env_names: tuple[str, ...],
+    fallback: str,
+) -> Path:
+    raw = (path_value or "").strip()
+    if not raw:
+        for env_name in env_names:
+            val = os.environ.get(env_name, "").strip()
+            if val:
+                raw = val
+                break
+    if not raw:
+        raw = fallback
+
     path = Path(raw).expanduser()
     if not path.is_absolute():
         base_dir = Path(__file__).resolve().parent
@@ -40,6 +56,41 @@ def _resolve_token_path(token_path: Optional[str] = None) -> Path:
         if candidate.exists():
             return candidate
     return path
+
+
+def _resolve_token_path(token_path: Optional[str] = None) -> Path:
+    return _resolve_file(
+        token_path,
+        ("GDRIVE_TOKEN_PATH", "GOOGLE_DRIVE_TOKEN_PATH"),
+        DEFAULT_TOKEN_PATH,
+    )
+
+
+def _resolve_banner_photo(banner_path: Optional[str] = None) -> Optional[str]:
+    raw = (
+        banner_path
+        or os.environ.get("GDRIVE_BANNER_PATH", "")
+        or os.environ.get("GDRIVE_BANNER_IMAGE", "")
+        or os.environ.get("GDRIVE_BANNER_URL", "")
+        or ""
+    ).strip()
+
+    if raw:
+        if raw.startswith(("http://", "https://")):
+            return raw
+        path = Path(raw).expanduser()
+        if not path.is_absolute():
+            candidate = Path(__file__).resolve().parent / path
+            if candidate.exists():
+                path = candidate
+        if path.exists() and path.is_file():
+            return str(path)
+
+    local_default = Path(__file__).resolve().parent / DEFAULT_BANNER_PATH
+    if local_default.exists() and local_default.is_file():
+        return str(local_default)
+
+    return DEFAULT_BANNER_URL or None
 
 
 def _get_service(token_path: Optional[str] = None) -> Any:
@@ -157,6 +208,24 @@ async def upload_file(
     )
 
 
+def _build_gdrive_keyboard(link: str) -> Any:
+    if InlineKeyboardMarkup and InlineKeyboardButton and link:
+        return InlineKeyboardMarkup(
+            [[InlineKeyboardButton("Open Google Drive File", url=link)]]
+        )
+    return None
+
+
+def _build_gdrive_text(result: dict) -> str:
+    safe_name = html.escape(str(result["name"]))
+    safe_link = html.escape(str(result["link"]), quote=True)
+    return (
+        "✅ <b>Google Drive Upload Completed!</b>\n\n"
+        f"📁 <b>File:</b> <code>{safe_name}</code>\n"
+        f"🔗 <a href=\"{safe_link}\">Open Google Drive File</a>"
+    )
+
+
 async def upload_and_reply(status_message: Any, file_path: str) -> dict:
     try:
         await status_message.edit_text(
@@ -164,10 +233,32 @@ async def upload_and_reply(status_message: Any, file_path: str) -> dict:
             f"📁 <code>{html.escape(os.path.basename(file_path))}</code>",
         )
         result = await asyncio.to_thread(upload_file_sync, file_path)
+        text = _build_gdrive_text(result)
+        keyboard = _build_gdrive_keyboard(result["link"])
+        banner = _resolve_banner_photo()
+
+        if banner and hasattr(status_message, "reply_photo"):
+            try:
+                await status_message.reply_photo(
+                    photo=banner,
+                    caption=text,
+                    reply_markup=keyboard,
+                    disable_web_page_preview=True,
+                )
+                return result
+            except TypeError:
+                await status_message.reply_photo(
+                    photo=banner,
+                    caption=text,
+                    reply_markup=keyboard,
+                )
+                return result
+            except Exception as exc:
+                LOGGER.warning("Could not send banner photo, falling back to text: %s", exc)
+
         await status_message.reply_text(
-            "✅ <b>Google Drive Upload Completed!</b>\n\n"
-            f"📁 <b>File:</b> <code>{html.escape(result['name'])}</code>\n"
-            f"🔗 <a href=\"{html.escape(result['link'], quote=True)}\">Open Google Drive File</a>",
+            text,
+            reply_markup=keyboard,
             disable_web_page_preview=True,
         )
         return result
