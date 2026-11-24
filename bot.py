@@ -35,6 +35,8 @@ from youtube_formats import (
 # Added cloud-link downloader engine (GoFile).
 from gofile_engine import GoFile
 from gofile_uploading import GoFileUploader
+from google_drive_uploading import GoogleDriveUploader
+from leech import has_google_drive_flag, remove_google_drive_flag
 
 # Logging Setup
 logging.basicConfig(level=logging.INFO)
@@ -93,6 +95,7 @@ OTTS_TEXT = (
 
 app = Client("LeechBot", api_id=API_ID, api_hash=API_HASH, bot_token=BOT_TOKEN)
 GoFileUploader.register_handlers(app, filters)
+GoogleDriveUploader.register_handlers(app, filters)
 
 
 # Force Subscribe: users must join the official updates channel before using the bot.
@@ -1405,6 +1408,7 @@ async def leech_command_handler(client: Client, message: Message):
     text = message.text.strip()
     command_parts = text.split(maxsplit=1)
     upload_to_gofile = bool(re.search(r"(?:^|\s)-go(?:\s|$)", text, flags=re.IGNORECASE))
+    upload_to_gdrive = has_google_drive_flag(text)
     
     if len(command_parts) < 2:
         await message.reply_text(
@@ -1416,6 +1420,7 @@ async def leech_command_handler(client: Client, message: Message):
     query_content = command_parts[1]
     # -go is an upload destination flag, not part of the source URL/options.
     query_content = re.sub(r"(?:^|\s)-go(?=\s|$)", " ", query_content, flags=re.IGNORECASE).strip()
+    query_content = remove_google_drive_flag(query_content)
 
     custom_name = None
     custom_thumb = None
@@ -1452,7 +1457,7 @@ async def leech_command_handler(client: Client, message: Message):
             [InlineKeyboardButton("✖️ Task Cancel", callback_data=f"cancel_dl_{user_id}")]
         ])
         status_msg = await message.reply_text("⏳ Processing Telegram link...", quote=True, reply_markup=cancel_keyboard)
-        await process_telegram_link(client, status_msg, user_id, message.from_user.first_name, query_content, custom_name, custom_thumb, upload_to_gofile=upload_to_gofile)
+        await process_telegram_link(client, status_msg, user_id, message.from_user.first_name, query_content, custom_name, custom_thumb, upload_to_gofile=upload_to_gofile, upload_to_gdrive=upload_to_gdrive)
         return
 
     url_match = re.search(r'https?://[^\s]+|magnet:\?xt=urn:btih:[a-zA-Z0-9]+', query_content)
@@ -1479,11 +1484,11 @@ async def leech_command_handler(client: Client, message: Message):
     status_msg = await message.reply_text("⏳ Initializing Leech download... Please wait.", quote=True, reply_markup=cancel_keyboard)
     await process_download(
         client, status_msg, user_id, message.from_user.first_name,
-        url, custom_name, custom_thumb, "best", upload_to_gofile=upload_to_gofile
+        url, custom_name, custom_thumb, "best", upload_to_gofile=upload_to_gofile, upload_to_gdrive=upload_to_gdrive
     )
 
 
-async def process_telegram_link(client, status_msg, user_id, user_name, link, custom_name, custom_thumb_source, upload_to_gofile=False):
+async def process_telegram_link(client, status_msg, user_id, user_name, link, custom_name, custom_thumb_source, upload_to_gofile=False, upload_to_gdrive=False):
     ACTIVE_TASKS[user_id] = ACTIVE_TASKS.get(user_id, 0) + 1
     downloaded_file = None
     auto_thumb_path = None
@@ -1624,6 +1629,19 @@ async def process_telegram_link(client, status_msg, user_id, user_name, link, cu
             if not valid_thumb:
                 auto_thumb_path = generate_thumbnail(downloaded_file, user_id)
                 valid_thumb = auto_thumb_path
+
+        if upload_to_gdrive:
+            if user_id in CANCEL_REQUESTS:
+                raise Exception("Task cancelled by user/admin.")
+            await GoogleDriveUploader.upload_and_reply(status_msg, downloaded_file)
+            await log_download_completed(client, user_id, user_name, link, downloaded_file, quality_str)
+            if downloaded_file and os.path.exists(downloaded_file):
+                os.remove(downloaded_file)
+            if auto_thumb_path and os.path.exists(auto_thumb_path):
+                os.remove(auto_thumb_path)
+            if custom_thumb_path and os.path.exists(custom_thumb_path):
+                os.remove(custom_thumb_path)
+            return
 
         if upload_to_gofile:
             if user_id in CANCEL_REQUESTS:
@@ -2111,7 +2129,7 @@ async def ytdl_command_handler(client: Client, message: Message):
         pass
 
 
-async def process_download(client, status_msg, user_id, user_name, url, custom_name, custom_thumb_source, quality, upload_to_gofile=False):
+async def process_download(client, status_msg, user_id, user_name, url, custom_name, custom_thumb_source, quality, upload_to_gofile=False, upload_to_gdrive=False):
     ACTIVE_TASKS[user_id] = ACTIVE_TASKS.get(user_id, 0) + 1
     
     file_path = None
@@ -2359,7 +2377,21 @@ async def process_download(client, status_msg, user_id, user_name, url, custom_n
 
         file_ext = os.path.splitext(downloaded_files[0])[1].lower()
 
-        if upload_to_gofile:
+        if upload_to_gdrive:
+            total_files = len(downloaded_files)
+            for index, drive_path in enumerate(downloaded_files, start=1):
+                if user_id in CANCEL_REQUESTS:
+                    raise RuntimeError("Task cancelled by user/admin.")
+                await status_msg.edit_text(
+                    f"📤 **Uploading to Google Drive ({index}/{total_files})...**\n\n"
+                    f"📁 **File:** `{os.path.basename(drive_path)}`",
+                    reply_markup=InlineKeyboardMarkup([
+                        [InlineKeyboardButton("✖️ Task Cancel", callback_data=f"cancel_dl_{user_id}")]
+                    ])
+                )
+                await GoogleDriveUploader.upload_and_reply(status_msg, drive_path)
+
+        elif upload_to_gofile:
             total_files = len(downloaded_files)
             for index, gofile_path in enumerate(downloaded_files, start=1):
                 if user_id in CANCEL_REQUESTS:

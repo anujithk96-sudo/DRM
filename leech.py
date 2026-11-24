@@ -82,3 +82,13 @@ def register_leech_handlers(app):
     async def cancel_task_callback(client, callback_query):
         await callback_query.message.edit_text("❌ **Task Cancelled by User.**")
         await callback_query.answer("Task successfully cancelled!", show_alert=True)
+
+# Google Drive destination flag support used by bot.py's leech handler.
+def has_google_drive_flag(text: str) -> bool:
+    import re
+    return bool(re.search(r"(?:^|\s)-gd(?:\s|$)", text or "", flags=re.IGNORECASE))
+
+
+def remove_google_drive_flag(text: str) -> str:
+    import re
+    return re.sub(r"(?:^|\s)-gd(?=\s|$)", " ", text or "", flags=re.IGNORECASE).strip()
