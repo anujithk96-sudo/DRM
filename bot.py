@@ -34,6 +34,7 @@ from youtube_formats import (
 
 # Added cloud-link downloader engine (GoFile).
 from gofile_engine import GoFile
+from gofile_uploading import GoFileUploader
 
 # Logging Setup
 logging.basicConfig(level=logging.INFO)
