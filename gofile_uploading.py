@@ -19,6 +19,7 @@ import html
 import logging
 import mimetypes
 import os
+import uuid
 from pathlib import Path
 from typing import Any, Optional
 
@@ -89,6 +90,7 @@ def upload_file_sync(
     token: Optional[str] = None,
     folder_id: Optional[str] = None,
     timeout: tuple = DEFAULT_TIMEOUT,
+    progress: Optional[Any] = None,
 ) -> dict:
 
     path = Path(file_path).expanduser()
@@ -116,24 +118,62 @@ def upload_file_sync(
         or "application/octet-stream"
     )
 
-    try:
+    boundary = "----GofileUpload" + uuid.uuid4().hex
+    safe_name = path.name.replace("\\", "_").replace('"', "_").replace("\r", "_").replace("\n", "_")
+    parts = []
+    for key, value in data.items():
+        parts.append(
+            (f"--{boundary}\r\n"
+             f'Content-Disposition: form-data; name="{key}"\r\n\r\n'
+             f"{value}\r\n").encode("utf-8")
+        )
+    file_header = (
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="file"; filename="{safe_name}"\r\n'
+        f"Content-Type: {content_type}\r\n\r\n"
+    ).encode("utf-8")
+    closing = f"\r\n--{boundary}--\r\n".encode("ascii")
+    file_size = path.stat().st_size
+    content_length = sum(map(len, parts)) + len(file_header) + file_size + len(closing)
+
+    def multipart_body():
+        for part in parts:
+            yield part
+        yield file_header
+        sent = 0
         with path.open("rb") as file_handle:
+            while True:
+                chunk = file_handle.read(256 * 1024)
+                if not chunk:
+                    break
+                sent += len(chunk)
+                if callable(progress):
+                    try:
+                        progress(sent, file_size)
+                    except Exception:
+                        LOGGER.debug("Gofile progress callback failed", exc_info=True)
+                yield chunk
+        yield closing
 
-            response = requests.post(
-                GOFILE_UPLOAD_URL,
-                headers=headers,
-                data=data,
-                files={
-                    "file": (
-                        path.name,
-                        file_handle,
-                        content_type
-                    )
-                },
-                timeout=timeout,
-            )
-
+    try:
+        upload_headers = dict(headers)
+        upload_headers.update({
+            "Content-Type": f"multipart/form-data; boundary={boundary}",
+            "Content-Length": str(content_length),
+        })
+        response = requests.post(
+            GOFILE_UPLOAD_URL,
+            headers=upload_headers,
+            data=multipart_body(),
+            timeout=timeout,
+        )
         response.raise_for_status()
+
+        if callable(progress):
+            try:
+                progress(file_size, file_size)
+            except Exception:
+                LOGGER.debug("Gofile progress callback failed", exc_info=True)
 
         try:
             payload = response.json()
@@ -162,6 +202,7 @@ async def upload_file(
     token: Optional[str] = None,
     folder_id: Optional[str] = None,
     timeout: tuple = DEFAULT_TIMEOUT,
+    progress: Optional[Any] = None,
 ) -> dict:
 
     return await asyncio.to_thread(
@@ -170,6 +211,7 @@ async def upload_file(
         token,
         folder_id,
         timeout,
+        progress,
     )
 
 
@@ -205,9 +247,30 @@ async def upload_and_reply(
 ) -> dict:
 
     status_message = await message.reply_text(
-        "⏳ <b>Uploading to Gofile...</b>\n\n"
-        "Please wait."
+        "📤 <b>Uploading to Gofile...</b>\n\n"
+        "📊 <b>Progress:</b> <code>0.0%</code>"
     )
+    loop = asyncio.get_running_loop()
+    last_update = [0.0]
+
+    def upload_progress(current: int, total: int) -> None:
+        now = loop.time()
+        if total <= 0 or (now - last_update[0] < 2.0 and current < total):
+            return
+        last_update[0] = now
+        percent = min(100.0, current * 100.0 / total)
+        text = (
+            "📤 <b>Uploading to Gofile...</b>\n\n"
+            f"📁 <b>File:</b> {html.escape(Path(file_path).name)}\n"
+            f"📊 <b>Progress:</b> <code>{percent:.1f}%</code>\n"
+            f"📦 <b>Size:</b> <code>{current:,} / {total:,} bytes</code>"
+        )
+        async def update_status():
+            try:
+                await status_message.edit_text(text)
+            except Exception:
+                LOGGER.debug("Could not update Gofile upload progress", exc_info=True)
+        asyncio.run_coroutine_threadsafe(update_status(), loop)
 
     try:
 
@@ -215,6 +278,7 @@ async def upload_and_reply(
             file_path,
             token=token,
             folder_id=folder_id,
+            progress=upload_progress,
         )
 
         await status_message.edit_text(
@@ -314,6 +378,16 @@ async def handle_go_command(
         )
 
 
+def register_handlers(app: Any, filters: Any) -> None:
+    """Register the manual -go command with the bot application."""
+    @app.on_message(
+        filters.regex(r"^\s*-go(?:@\w+)?\s*$")
+        & (filters.private | filters.group)
+    )
+    async def _go_command_handler(client: Any, message: Any) -> None:
+        await handle_go_command(client, message)
+
+
 # Compatibility class for bot.py imports.
 class GoFileUploader:
 
@@ -324,6 +398,8 @@ class GoFileUploader:
     upload_and_reply = staticmethod(upload_and_reply)
 
     handle_go_command = staticmethod(handle_go_command)
+
+    register_handlers = staticmethod(register_handlers)
 
     format_gofile_message = staticmethod(format_gofile_message)
 
@@ -339,6 +415,7 @@ __all__ = [
     "upload_file_sync",
     "upload_and_reply",
     "handle_go_command",
+    "register_handlers",
     "format_gofile_message",
     "gofile_upload",
 ]

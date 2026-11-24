@@ -92,6 +92,7 @@ OTTS_TEXT = (
 )
 
 app = Client("LeechBot", api_id=API_ID, api_hash=API_HASH, bot_token=BOT_TOKEN)
+GoFileUploader.register_handlers(app, filters)
 
 
 # Force Subscribe: users must join the official updates channel before using the bot.
