@@ -19,13 +19,21 @@ import html
 import logging
 import mimetypes
 import os
-import uuid
 from pathlib import Path
 from typing import Any, Optional
 
 import requests
+from requests_toolbelt.multipart.encoder import MultipartEncoder, MultipartEncoderMonitor
 
 LOGGER = logging.getLogger(__name__)
+
+
+def human_size(value: float) -> str:
+    amount = float(value)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if amount < 1024 or unit == "TB":
+            return f"{amount:.2f} {unit}"
+        amount /= 1024
 
 GOFILE_UPLOAD_URL = "https://upload.gofile.io/uploadfile"
 DEFAULT_TIMEOUT = (30, 3600)
@@ -117,57 +125,43 @@ def upload_file_sync(
         mimetypes.guess_type(path.name)[0]
         or "application/octet-stream"
     )
-
-    boundary = "----GofileUpload" + uuid.uuid4().hex
-    safe_name = path.name.replace("\\", "_").replace('"', "_").replace("\r", "_").replace("\n", "_")
-    parts = []
-    for key, value in data.items():
-        parts.append(
-            (f"--{boundary}\r\n"
-             f'Content-Disposition: form-data; name="{key}"\r\n\r\n'
-             f"{value}\r\n").encode("utf-8")
-        )
-    file_header = (
-        f"--{boundary}\r\n"
-        f'Content-Disposition: form-data; name="file"; filename="{safe_name}"\r\n'
-        f"Content-Type: {content_type}\r\n\r\n"
-    ).encode("utf-8")
-    closing = f"\r\n--{boundary}--\r\n".encode("ascii")
     file_size = path.stat().st_size
-    content_length = sum(map(len, parts)) + len(file_header) + file_size + len(closing)
 
-    def multipart_body():
-        for part in parts:
-            yield part
-        yield file_header
-        sent = 0
+    try:
+        # Use the standard multipart encoder instead of a hand-built streaming
+        # body. Gofile validates multipart boundaries and content lengths; the
+        # previous custom generator could be rejected with HTTP 400.
         with path.open("rb") as file_handle:
-            while True:
-                chunk = file_handle.read(256 * 1024)
-                if not chunk:
-                    break
-                sent += len(chunk)
+            fields = {}
+            if selected_folder:
+                fields["folderId"] = selected_folder
+            fields["file"] = (path.name, file_handle, content_type)
+            encoder = MultipartEncoder(fields=fields)
+
+            def _monitor_callback(monitor):
                 if callable(progress):
+                    # Multipart bytes include headers; scale to the actual file size.
+                    sent = min(file_size, int(file_size * monitor.bytes_read / max(1, monitor.len)))
                     try:
                         progress(sent, file_size)
                     except Exception:
                         LOGGER.debug("Gofile progress callback failed", exc_info=True)
-                yield chunk
-        yield closing
 
-    try:
-        upload_headers = dict(headers)
-        upload_headers.update({
-            "Content-Type": f"multipart/form-data; boundary={boundary}",
-            "Content-Length": str(content_length),
-        })
-        response = requests.post(
-            GOFILE_UPLOAD_URL,
-            headers=upload_headers,
-            data=multipart_body(),
-            timeout=timeout,
-        )
-        response.raise_for_status()
+            monitor = MultipartEncoderMonitor(encoder, _monitor_callback)
+            upload_headers = dict(headers)
+            upload_headers["Content-Type"] = monitor.content_type
+            upload_headers["Content-Length"] = str(monitor.len)
+            response = requests.post(
+                GOFILE_UPLOAD_URL,
+                headers=upload_headers,
+                data=monitor,
+                timeout=timeout,
+            )
+            if not response.ok:
+                detail = (response.text or "").strip()[:1000]
+                raise GofileUploadError(
+                    f"Gofile HTTP {response.status_code}: {detail or response.reason}"
+                )
 
         if callable(progress):
             try:
@@ -251,6 +245,7 @@ async def upload_and_reply(
         "📊 <b>Progress:</b> <code>0.0%</code>"
     )
     loop = asyncio.get_running_loop()
+    started_at = loop.time()
     last_update = [0.0]
 
     def upload_progress(current: int, total: int) -> None:
@@ -259,11 +254,16 @@ async def upload_and_reply(
             return
         last_update[0] = now
         percent = min(100.0, current * 100.0 / total)
+        elapsed = max(0.1, now - started_at)
+        speed = current / elapsed
+        eta = max(0, int((total - current) / speed)) if speed > 0 else 0
         text = (
             "📤 <b>Uploading to Gofile...</b>\n\n"
             f"📁 <b>File:</b> {html.escape(Path(file_path).name)}\n"
             f"📊 <b>Progress:</b> <code>{percent:.1f}%</code>\n"
-            f"📦 <b>Size:</b> <code>{current:,} / {total:,} bytes</code>"
+            f"📦 <b>Size:</b> <code>{current:,} / {total:,} bytes</code>\n"
+            f"⚡ <b>Speed:</b> <code>{human_size(current / elapsed)}/s</code>\n"
+            f"⏱️ <b>ETA:</b> <code>{eta}s</code>"
         )
         async def update_status():
             try:

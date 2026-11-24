@@ -1452,7 +1452,7 @@ async def leech_command_handler(client: Client, message: Message):
             [InlineKeyboardButton("✖️ Task Cancel", callback_data=f"cancel_dl_{user_id}")]
         ])
         status_msg = await message.reply_text("⏳ Processing Telegram link...", quote=True, reply_markup=cancel_keyboard)
-        await process_telegram_link(client, status_msg, user_id, message.from_user.first_name, query_content, custom_name, custom_thumb)
+        await process_telegram_link(client, status_msg, user_id, message.from_user.first_name, query_content, custom_name, custom_thumb, upload_to_gofile=upload_to_gofile)
         return
 
     url_match = re.search(r'https?://[^\s]+|magnet:\?xt=urn:btih:[a-zA-Z0-9]+', query_content)
@@ -1483,7 +1483,7 @@ async def leech_command_handler(client: Client, message: Message):
     )
 
 
-async def process_telegram_link(client, status_msg, user_id, user_name, link, custom_name, custom_thumb_source):
+async def process_telegram_link(client, status_msg, user_id, user_name, link, custom_name, custom_thumb_source, upload_to_gofile=False):
     ACTIVE_TASKS[user_id] = ACTIVE_TASKS.get(user_id, 0) + 1
     downloaded_file = None
     auto_thumb_path = None
@@ -1624,6 +1624,24 @@ async def process_telegram_link(client, status_msg, user_id, user_name, link, cu
             if not valid_thumb:
                 auto_thumb_path = generate_thumbnail(downloaded_file, user_id)
                 valid_thumb = auto_thumb_path
+
+        if upload_to_gofile:
+            if user_id in CANCEL_REQUESTS:
+                raise Exception("Task cancelled by user/admin.")
+            await status_msg.edit_text(
+                "📤 <b>Uploading Telegram file to Gofile...</b>",
+                reply_markup=cancel_keyboard,
+                parse_mode="html",
+            )
+            await GoFileUploader.upload_and_reply(status_msg, downloaded_file)
+            await log_download_completed(client, user_id, user_name, link, downloaded_file, quality_str)
+            if downloaded_file and os.path.exists(downloaded_file):
+                os.remove(downloaded_file)
+            if auto_thumb_path and os.path.exists(auto_thumb_path):
+                os.remove(auto_thumb_path)
+            if custom_thumb_path and os.path.exists(custom_thumb_path):
+                os.remove(custom_thumb_path)
+            return
 
         file_mode = USER_FILE_MODES.get(user_id, "video")
 

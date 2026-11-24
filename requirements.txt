@@ -13,3 +13,4 @@ terabox-downloader
 pyrogram>=2.0.106
 tgcrypto
 yt-dlp
+requests-toolbelt>=1.0.0
