@@ -1,4 +1,3 @@
-
 """
 Gofile uploader module for Telegram / Pyrogram bots.
 
@@ -25,6 +24,12 @@ from typing import Any, Optional
 import requests
 from requests_toolbelt.multipart.encoder import MultipartEncoder, MultipartEncoderMonitor
 
+try:
+    from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+except Exception:
+    InlineKeyboardButton = None
+    InlineKeyboardMarkup = None
+
 LOGGER = logging.getLogger(__name__)
 
 
@@ -35,12 +40,50 @@ def human_size(value: float) -> str:
             return f"{amount:.2f} {unit}"
         amount /= 1024
 
+
 GOFILE_UPLOAD_URL = "https://upload.gofile.io/uploadfile"
 DEFAULT_TIMEOUT = (30, 3600)
+DEFAULT_BANNER_PATH = "gofile_banner.jpg"
+DEFAULT_BANNER_URL = "https://ibb.co/Jwb7GHzZ"
 
 
 class GofileUploadError(RuntimeError):
     """Gofile upload error."""
+
+
+def _resolve_banner_photo(banner_path: Optional[str] = None) -> Optional[str]:
+    raw = (
+        banner_path
+        or os.getenv("GOFILE_BANNER_PATH", "")
+        or os.getenv("GOFILE_BANNER_IMAGE", "")
+        or os.getenv("GOFILE_BANNER_URL", "")
+        or ""
+    ).strip()
+
+    if raw:
+        if raw.startswith(("http://", "https://")):
+            return raw
+        path = Path(raw).expanduser()
+        if not path.is_absolute():
+            candidate = Path(__file__).resolve().parent / path
+            if candidate.exists():
+                path = candidate
+        if path.exists() and path.is_file():
+            return str(path)
+
+    local_default = Path(__file__).resolve().parent / DEFAULT_BANNER_PATH
+    if local_default.exists() and local_default.is_file():
+        return str(local_default)
+
+    return DEFAULT_BANNER_URL or None
+
+
+def _build_gofile_keyboard(link: str) -> Any:
+    if InlineKeyboardMarkup and InlineKeyboardButton and link:
+        return InlineKeyboardMarkup(
+            [[InlineKeyboardButton("Open Gofile Link", url=link)]]
+        )
+    return None
 
 
 def _get_token(token: Optional[str] = None) -> str:
@@ -265,11 +308,13 @@ async def upload_and_reply(
             f"⚡ <b>Speed:</b> <code>{human_size(current / elapsed)}/s</code>\n"
             f"⏱️ <b>ETA:</b> <code>{eta}s</code>"
         )
+
         async def update_status():
             try:
                 await status_message.edit_text(text)
             except Exception:
                 LOGGER.debug("Could not update Gofile upload progress", exc_info=True)
+
         asyncio.run_coroutine_threadsafe(update_status(), loop)
 
     try:
@@ -281,10 +326,37 @@ async def upload_and_reply(
             progress=upload_progress,
         )
 
-        await status_message.edit_text(
-            format_gofile_message(result),
-            disable_web_page_preview=True,
-        )
+        formatted_text = format_gofile_message(result)
+        keyboard = _build_gofile_keyboard(result["link"])
+        banner = _resolve_banner_photo()
+
+        if banner and hasattr(status_message, "reply_photo"):
+            try:
+                await status_message.reply_photo(
+                    photo=banner,
+                    caption=formatted_text,
+                    reply_markup=keyboard,
+                    disable_web_page_preview=True,
+                )
+            except TypeError:
+                await status_message.reply_photo(
+                    photo=banner,
+                    caption=formatted_text,
+                    reply_markup=keyboard,
+                )
+            except Exception as exc:
+                LOGGER.warning("Could not send Gofile banner photo, falling back to text: %s", exc)
+                await status_message.edit_text(
+                    formatted_text,
+                    reply_markup=keyboard,
+                    disable_web_page_preview=True,
+                )
+        else:
+            await status_message.edit_text(
+                formatted_text,
+                reply_markup=keyboard,
+                disable_web_page_preview=True,
+            )
 
         LOGGER.info(
             "Gofile link generated: %s",
