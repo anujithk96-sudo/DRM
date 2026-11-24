@@ -162,14 +162,12 @@ async def upload_and_reply(status_message: Any, file_path: str) -> dict:
         await status_message.edit_text(
             "📤 <b>Uploading to Google Drive...</b>\n\n"
             f"📁 <code>{html.escape(os.path.basename(file_path))}</code>",
-            parse_mode="html",
         )
         result = await asyncio.to_thread(upload_file_sync, file_path)
         await status_message.reply_text(
             "✅ <b>Google Drive Upload Completed!</b>\n\n"
             f"📁 <b>File:</b> <code>{html.escape(result['name'])}</code>\n"
             f"🔗 <a href=\"{html.escape(result['link'], quote=True)}\">Open Google Drive File</a>",
-            parse_mode="html",
             disable_web_page_preview=True,
         )
         return result
@@ -178,7 +176,6 @@ async def upload_and_reply(status_message: Any, file_path: str) -> dict:
         await status_message.reply_text(
             "❌ <b>Google Drive Upload Failed!</b>\n\n"
             f"<code>{html.escape(str(exc))}</code>",
-            parse_mode="html",
         )
         raise
 
@@ -191,7 +188,6 @@ async def handle_gd_command(client: Any, message: Any) -> None:
     ):
         await message.reply_text(
             "❌ Reply to a Telegram media/file first, then send <code>-gd</code>.",
-            parse_mode="html",
         )
         return
 
