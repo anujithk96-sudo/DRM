@@ -1404,6 +1404,7 @@ async def leech_command_handler(client: Client, message: Message):
 
     text = message.text.strip()
     command_parts = text.split(maxsplit=1)
+    upload_to_gofile = bool(re.search(r"(?:^|\s)-go(?:\s|$)", text, flags=re.IGNORECASE))
     
     if len(command_parts) < 2:
         await message.reply_text(
@@ -1413,6 +1414,8 @@ async def leech_command_handler(client: Client, message: Message):
         return
 
     query_content = command_parts[1]
+    # -go is an upload destination flag, not part of the source URL/options.
+    query_content = re.sub(r"(?:^|\s)-go(?=\s|$)", " ", query_content, flags=re.IGNORECASE).strip()
 
     custom_name = None
     custom_thumb = None
@@ -1474,7 +1477,10 @@ async def leech_command_handler(client: Client, message: Message):
         [InlineKeyboardButton("✖️ Task Cancel", callback_data=f"cancel_dl_{user_id}")]
     ])
     status_msg = await message.reply_text("⏳ Initializing Leech download... Please wait.", quote=True, reply_markup=cancel_keyboard)
-    await process_download(client, status_msg, user_id, message.from_user.first_name, url, custom_name, custom_thumb, "best")
+    await process_download(
+        client, status_msg, user_id, message.from_user.first_name,
+        url, custom_name, custom_thumb, "best", upload_to_gofile=upload_to_gofile
+    )
 
 
 async def process_telegram_link(client, status_msg, user_id, user_name, link, custom_name, custom_thumb_source):
@@ -2087,7 +2093,7 @@ async def ytdl_command_handler(client: Client, message: Message):
         pass
 
 
-async def process_download(client, status_msg, user_id, user_name, url, custom_name, custom_thumb_source, quality):
+async def process_download(client, status_msg, user_id, user_name, url, custom_name, custom_thumb_source, quality, upload_to_gofile=False):
     ACTIVE_TASKS[user_id] = ACTIVE_TASKS.get(user_id, 0) + 1
     
     file_path = None
@@ -2335,7 +2341,21 @@ async def process_download(client, status_msg, user_id, user_name, url, custom_n
 
         file_ext = os.path.splitext(downloaded_files[0])[1].lower()
 
-        if quality == 'photo' or file_ext in ['.jpg', '.jpeg', '.png', '.webp']:
+        if upload_to_gofile:
+            total_files = len(downloaded_files)
+            for index, gofile_path in enumerate(downloaded_files, start=1):
+                if user_id in CANCEL_REQUESTS:
+                    raise RuntimeError("Task cancelled by user/admin.")
+                await status_msg.edit_text(
+                    f"📤 **Uploading to Gofile ({index}/{total_files})...**\n\n"
+                    f"📁 **File:** `{os.path.basename(gofile_path)}`",
+                    reply_markup=InlineKeyboardMarkup([
+                        [InlineKeyboardButton("✖️ Task Cancel", callback_data=f"cancel_dl_{user_id}")]
+                    ])
+                )
+                await GoFileUploader.upload_and_reply(status_msg, gofile_path)
+
+        elif quality == 'photo' or file_ext in ['.jpg', '.jpeg', '.png', '.webp']:
             if len(downloaded_files) > 1:
                 media_group = []
                 for i, f_p in enumerate(downloaded_files[:10]):
