@@ -17,6 +17,9 @@ from pyrogram import Client, filters
 from pyrogram.enums import ParseMode
 from pyrogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
 
+from gofile_uploading import GoFileUploader
+from google_drive_uploading import GoogleDriveUploader
+
 logger = logging.getLogger(__name__)
 
 # ജിയോ ഹോസ്റ്റാർ പ്രീമിയം ആക്സസ് ഉള്ള യൂസർമാരുടെ IDs ഉം ആക്ടീവ് ടാസ്കുകളും
@@ -294,6 +297,17 @@ def _resolve_downloaded_file(ydl, info, outtmpl_path):
     return candidate
 
 
+def parse_jio_delivery_flags(text: str):
+    """Return cleaned text and the cloud destination requested by -go/-gd."""
+    raw = text or ""
+    has_gofile = bool(re.search(r"(?:^|\s)-go(?=\s|$)", raw, flags=re.IGNORECASE))
+    has_gdrive = bool(re.search(r"(?:^|\s)-gd(?=\s|$)", raw, flags=re.IGNORECASE))
+    destination = "gdrive" if has_gdrive else "gofile" if has_gofile else "telegram"
+    cleaned = re.sub(r"(?:^|\s)-go(?=\s|$)", " ", raw, flags=re.IGNORECASE)
+    cleaned = re.sub(r"(?:^|\s)-gd(?=\s|$)", " ", cleaned, flags=re.IGNORECASE)
+    return cleaned.strip(), destination
+
+
 def register_jiohotstar_handlers(
     app: Client, premium_check=None, admin_ids=None,
     settings_provider=None, database_channel_id=None, log_channel_id=None
@@ -449,8 +463,9 @@ def register_jiohotstar_handlers(
     async def handle_user_inputs(client, message):
         user_id = message.from_user.id
         text = message.text.strip() if message.text else ""
-        url_match = re.search(r"https?://[^\s]+", text)
-        extracted_url = url_match.group(0) if url_match else text
+        cleaned_text, destination = parse_jio_delivery_flags(text)
+        url_match = re.search(r"https?://[^\s]+", cleaned_text)
+        extracted_url = url_match.group(0) if url_match else cleaned_text
 
         if any(p in extracted_url for p in ["hotstar.com", "jiocinema.com", "jiohotstar.com"]):
             if not has_jio_access(user_id):
@@ -467,8 +482,8 @@ def register_jiohotstar_handlers(
                 )
                 return
 
-            name_match = re.search(r"(?:^|\s)-n(?:\s+|=)(.+?)\s*$", text, flags=re.IGNORECASE)
-            url = url_match.group(0).rstrip(".,)") if url_match else text.strip()
+            name_match = re.search(r"(?:^|\s)-n(?:\s+|=)(.+?)\s*$", cleaned_text, flags=re.IGNORECASE)
+            url = url_match.group(0).rstrip(".,)") if url_match else cleaned_text.strip()
             custom_name = name_match.group(1).strip() if name_match else None
             if custom_name:
                 custom_name = re.sub(r"\s+", " ", custom_name).strip()
@@ -538,6 +553,7 @@ def register_jiohotstar_handlers(
                     "custom_name": custom_name,
                     "languages": detected_langs,
                     "selected_langs": [],
+                    "destination": destination,
                     "info": info,
                     "web_title": web_title,
                 }
@@ -781,20 +797,31 @@ def register_jiohotstar_handlers(
                 os.rename(raw_mp3_path, final_mp3_path)
             filename = final_mp3_path
 
-            await status_msg.edit_text("📤 Uploading MP3 to Telegram...")
-            sent_msg = await client.send_audio(
-                chat_id=callback_query.message.chat.id,
-                audio=filename,
-                title=os.path.basename(filename),
-                caption=f"🎵 <b>{html.escape(os.path.basename(filename))}</b>\n🎧 Format: <b>MP3</b>",
-                parse_mode=ParseMode.HTML,
-            )
-            # Store every successfully uploaded JioHotstar media item in the database channel.
-            try:
-                if sent_msg and database_channel_id:
-                    await sent_msg.copy(chat_id=database_channel_id)
-            except Exception:
-                logger.exception("JioHotstar MP3: failed to copy media to database channel")
+            destination = user_data.get("destination", "telegram")
+            sent_msg = None
+            if destination == "gdrive":
+                await GoogleDriveUploader.upload_and_reply(
+                    status_msg, filename, log_channel_id=database_channel_id, source_url=url
+                )
+            elif destination == "gofile":
+                await GoFileUploader.upload_and_reply(
+                    status_msg, filename, log_channel_id=database_channel_id
+                )
+            else:
+                await status_msg.edit_text("📤 Uploading MP3 to Telegram...")
+                sent_msg = await client.send_audio(
+                    chat_id=callback_query.message.chat.id,
+                    audio=filename,
+                    title=os.path.basename(filename),
+                    caption=f"🎵 <b>{html.escape(os.path.basename(filename))}</b>\n🎧 Format: <b>MP3</b>",
+                    parse_mode=ParseMode.HTML,
+                )
+                # Store every successfully uploaded JioHotstar media item in the database channel.
+                try:
+                    if sent_msg and database_channel_id:
+                        await sent_msg.copy(chat_id=database_channel_id)
+                except Exception:
+                    logger.exception("JioHotstar MP3: failed to copy media to database channel")
             try:
                 if log_channel_id:
                     size = os.path.getsize(filename) if filename and os.path.isfile(filename) else 0
@@ -983,41 +1010,52 @@ def register_jiohotstar_handlers(
                         os.rename(filename, tagged)
                         filename = tagged
 
-            await status_msg.edit_text("📤 Uploading to Telegram...", reply_markup=cancel_keyboard)
+            destination = user_data.get("destination", "telegram")
+            sent_msg = None
+            if destination == "gdrive":
+                await GoogleDriveUploader.upload_and_reply(
+                    status_msg, filename, log_channel_id=database_channel_id, source_url=url
+                )
+            elif destination == "gofile":
+                await GoFileUploader.upload_and_reply(
+                    status_msg, filename, log_channel_id=database_channel_id
+                )
+            else:
+                await status_msg.edit_text("📤 Uploading to Telegram...", reply_markup=cancel_keyboard)
 
-            if user_id in USER_THUMBNAILS and os.path.exists(USER_THUMBNAILS[user_id]):
+            if destination == "telegram" and user_id in USER_THUMBNAILS and os.path.exists(USER_THUMBNAILS[user_id]):
                 thumb_path = USER_THUMBNAILS[user_id]
-            elif f"yt_{user_id}" in USER_THUMBNAILS and os.path.exists(
+            elif destination == "telegram" and f"yt_{user_id}" in USER_THUMBNAILS and os.path.exists(
                 USER_THUMBNAILS[f"yt_{user_id}"]
             ):
                 thumb_path = USER_THUMBNAILS[f"yt_{user_id}"]
-
-            if not thumb_path or not os.path.exists(thumb_path):
-                thumb_path = generate_thumbnail(filename, user_id)
 
             file_name = os.path.basename(filename)
             ext_label = os.path.splitext(file_name)[1].lstrip(".").upper() or "MP4"
             duration = get_video_duration(filename)
 
-            sent_msg = await client.send_video(
-                chat_id=callback_query.message.chat.id,
-                video=filename,
-                file_name=file_name,
-                duration=duration,
-                thumb=thumb_path,
-                caption=(
-                    f"📹 <b>{html.escape(file_name)}</b>\n"
-                    f"🎯 Quality: <b>{quality}p</b> | 🔊 Audio: <b>{langs_str}</b> | 📁 Format: <b>{ext_label}</b>\n\n"
-                    f"&gt; <b>Powered by Anujith &amp; Vishnu❤️</b>\n"
-                    f"&gt; <b>@Allu_Otts</b>"
-                ),
-                parse_mode=ParseMode.HTML,
-            )
-            try:
-                if sent_msg and database_channel_id:
-                    await sent_msg.copy(chat_id=database_channel_id)
-            except Exception:
-                logger.exception("JioHotstar multi-audio: failed to copy media to database channel")
+            if destination == "telegram":
+                if not thumb_path or not os.path.exists(thumb_path):
+                    thumb_path = generate_thumbnail(filename, user_id)
+                sent_msg = await client.send_video(
+                    chat_id=callback_query.message.chat.id,
+                    video=filename,
+                    file_name=file_name,
+                    duration=duration,
+                    thumb=thumb_path,
+                    caption=(
+                        f"📹 <b>{html.escape(file_name)}</b>\n"
+                        f"🎯 Quality: <b>{quality}p</b> | 🔊 Audio: <b>{langs_str}</b> | 📁 Format: <b>{ext_label}</b>\n\n"
+                        f"&gt; <b>Powered by Anujith &amp; Vishnu❤️</b>\n"
+                        f"&gt; <b>@Allu_Otts</b>"
+                    ),
+                    parse_mode=ParseMode.HTML,
+                )
+                try:
+                    if sent_msg and database_channel_id:
+                        await sent_msg.copy(chat_id=database_channel_id)
+                except Exception:
+                    logger.exception("JioHotstar multi-audio: failed to copy media to database channel")
             try:
                 if log_channel_id:
                     size = os.path.getsize(filename) if filename and os.path.isfile(filename) else 0
@@ -1194,16 +1232,27 @@ def register_jiohotstar_handlers(
                     os.rename(filename, new_filename)
                 filename = new_filename
 
-            await status_msg.edit_text("📤 Uploading to Telegram...", reply_markup=cancel_keyboard)
+            destination = user_data.get("destination", "telegram")
+            sent_msg = None
+            if destination == "gdrive":
+                await GoogleDriveUploader.upload_and_reply(
+                    status_msg, filename, log_channel_id=database_channel_id, source_url=url
+                )
+            elif destination == "gofile":
+                await GoFileUploader.upload_and_reply(
+                    status_msg, filename, log_channel_id=database_channel_id
+                )
+            else:
+                await status_msg.edit_text("📤 Uploading to Telegram...", reply_markup=cancel_keyboard)
 
-            if user_id in USER_THUMBNAILS and os.path.exists(USER_THUMBNAILS[user_id]):
+            if destination == "telegram" and user_id in USER_THUMBNAILS and os.path.exists(USER_THUMBNAILS[user_id]):
                 thumb_path = USER_THUMBNAILS[user_id]
-            elif f"yt_{user_id}" in USER_THUMBNAILS and os.path.exists(
+            elif destination == "telegram" and f"yt_{user_id}" in USER_THUMBNAILS and os.path.exists(
                 USER_THUMBNAILS[f"yt_{user_id}"]
             ):
                 thumb_path = USER_THUMBNAILS[f"yt_{user_id}"]
 
-            if not thumb_path or not os.path.exists(thumb_path):
+            if destination == "telegram" and (not thumb_path or not os.path.exists(thumb_path)):
                 thumb_path = generate_thumbnail(filename, user_id)
 
             file_name = os.path.basename(filename)
@@ -1225,20 +1274,21 @@ def register_jiohotstar_handlers(
                 + (f"🏷️ <b>Release Tag:</b> {html.escape(release_tag)}\\n" if release_tag else "")
                 + "\\n&gt; <b>Powered by Anujith &amp; Vishnu❤️</b>\\n&gt; <b>@Allu_Otts</b>"
             )
-            sent_msg = await client.send_video(
-                chat_id=callback_query.message.chat.id,
-                video=filename,
-                file_name=file_name,
-                duration=duration,
-                thumb=thumb_path,
-                caption=caption,
-                parse_mode=ParseMode.HTML,
-            )
-            try:
-                if database_channel_id:
-                    await sent_msg.copy(chat_id=database_channel_id)
-            except Exception:
-                logger.exception("JioHotstar: failed to copy media to database channel")
+            if destination == "telegram":
+                sent_msg = await client.send_video(
+                    chat_id=callback_query.message.chat.id,
+                    video=filename,
+                    file_name=file_name,
+                    duration=duration,
+                    thumb=thumb_path,
+                    caption=caption,
+                    parse_mode=ParseMode.HTML,
+                )
+                try:
+                    if database_channel_id:
+                        await sent_msg.copy(chat_id=database_channel_id)
+                except Exception:
+                    logger.exception("JioHotstar: failed to copy media to database channel")
             try:
                 if log_channel_id:
                     file_size = os.path.getsize(filename) if filename and os.path.isfile(filename) else 0
