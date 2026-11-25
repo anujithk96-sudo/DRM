@@ -123,12 +123,20 @@ def _resolve_log_channel_id(channel_id: Optional[Any] = None) -> Optional[int]:
 
 
 def _pick_origin_message(status_message: Any, source_message: Any = None) -> Any:
-    if source_message is not None:
-        return source_message
-    reply = getattr(status_message, "reply_to_message", None)
-    if reply is not None and getattr(reply, "from_user", None) is not None:
-        return reply
-    return status_message
+    candidates = [
+        source_message,
+        getattr(source_message, "reply_to_message", None) if source_message else None,
+        getattr(status_message, "reply_to_message", None) if status_message else None,
+        getattr(getattr(status_message, "reply_to_message", None), "reply_to_message", None) if status_message else None,
+        status_message,
+    ]
+    for msg in candidates:
+        if msg and getattr(msg, "from_user", None) is not None:
+            return msg
+    for msg in candidates:
+        if msg and getattr(msg, "sender_chat", None) is not None:
+            return msg
+    return source_message or status_message
 
 
 def _extract_user_info(message: Any) -> tuple[str, str]:
@@ -139,6 +147,12 @@ def _extract_user_info(message: Any) -> tuple[str, str]:
             title = html.escape(str(getattr(sender_chat, "title", None) or "Channel"))
             chat_id = getattr(sender_chat, "id", "Unknown")
             return f"<b>{title}</b>", str(chat_id)
+        chat = getattr(message, "chat", None)
+        if chat and getattr(chat, "type", None) and str(getattr(chat, "type", "")).lower().endswith("private"):
+            first_name = (getattr(chat, "first_name", "") or "").strip()
+            last_name = (getattr(chat, "last_name", "") or "").strip()
+            full_name = f"{first_name} {last_name}".strip() or getattr(chat, "username", None) or "User"
+            return f"<b>{html.escape(full_name)}</b>", str(getattr(chat, "id", "Unknown"))
         return "<b>User</b>", "Unknown"
 
     first_name = (getattr(user, "first_name", "") or "").strip()
@@ -152,21 +166,47 @@ def _extract_user_info(message: Any) -> tuple[str, str]:
     return f"<b>{html.escape(full_name)}</b>", str(user_id)
 
 
-def _extract_source_url(message: Any, file_path: str) -> str:
-    candidates = [message, getattr(message, "reply_to_message", None)]
+def _extract_url_from_text(text_value: Optional[str]) -> Optional[str]:
+    if not text_value:
+        return None
+    for token in str(text_value).split():
+        cleaned = token.strip("<>()[]\"',")
+        if cleaned.startswith(("http://", "https://")):
+            return cleaned
+    return None
+
+
+def _extract_source_url(message: Any, file_path: str, source_url: Optional[str] = None) -> str:
+    if source_url:
+        found = _extract_url_from_text(source_url) or str(source_url).strip()
+        if found:
+            return found
+
+    candidates = [
+        message,
+        getattr(message, "reply_to_message", None) if message else None,
+    ]
     for item in candidates:
         if not item:
             continue
-        raw_text = (getattr(item, "text", None) or getattr(item, "caption", None) or "").strip()
-        for token in raw_text.split():
-            if token.startswith(("http://", "https://")):
-                return token.strip("<>()[]\"'")
+        for attr in ("text", "caption"):
+            found = _extract_url_from_text(getattr(item, attr, None))
+            if found:
+                return found
     return Path(file_path).name
 
 
-def _format_channel_log_message(message: Any, file_path: str, result: dict) -> str:
+def _format_channel_log_message(
+    message: Any,
+    file_path: str,
+    result: dict,
+    source_url: Optional[str] = None,
+) -> str:
     user_display, user_id = _extract_user_info(message)
-    source_url = html.escape(_extract_source_url(message, file_path), quote=True)
+    resolved_url = html.escape(
+        _extract_source_url(message, file_path, source_url=source_url),
+        quote=True,
+    )
     file_name = html.escape(str(result.get("name") or Path(file_path).name))
     size_val = result.get("size")
     if isinstance(size_val, int):
@@ -180,7 +220,7 @@ def _format_channel_log_message(message: Any, file_path: str, result: dict) -> s
         "📥 <b>New Download Completed!</b>\n\n"
         f"👤 <b>User:</b> {user_display}\n"
         f"({html.escape(user_id)})\n"
-        f"🔗 <b>URL:</b> {source_url}\n"
+        f"🔗 <b>URL:</b> {resolved_url}\n"
         f"📁 <b>File:</b> {file_name}\n"
         f"📦 <b>Size:</b> {html.escape(size_display)}"
     )
@@ -193,6 +233,7 @@ async def _send_channel_log(
     banner: Optional[str],
     keyboard: Any,
     source_message: Any = None,
+    source_url: Optional[str] = None,
     channel_id: Optional[Any] = None,
 ) -> None:
     target_channel = _resolve_log_channel_id(channel_id)
@@ -211,7 +252,12 @@ async def _send_channel_log(
         return
 
     user_caption = _build_gdrive_text(result)
-    channel_details = _format_channel_log_message(origin, file_path, result)
+    channel_details = _format_channel_log_message(
+        origin,
+        file_path,
+        result,
+        source_url=source_url,
+    )
     combined_text = f"{user_caption}\n\n\n{channel_details}"
 
     try:
@@ -384,6 +430,7 @@ async def upload_and_reply(
     file_path: str,
     source_message: Any = None,
     log_channel_id: Optional[Any] = None,
+    source_url: Optional[str] = None,
 ) -> dict:
     try:
         await status_message.edit_text(
@@ -430,6 +477,7 @@ async def upload_and_reply(
             banner=banner,
             keyboard=keyboard,
             source_message=source_message,
+            source_url=source_url,
             channel_id=log_channel_id,
         )
 
