@@ -139,31 +139,58 @@ def _pick_origin_message(status_message: Any, source_message: Any = None) -> Any
     return source_message or status_message
 
 
-def _extract_user_info(message: Any) -> tuple[str, str]:
-    user = getattr(message, "from_user", None)
-    if not user:
-        sender_chat = getattr(message, "sender_chat", None)
+def _format_user_object(user: Any) -> tuple[str, str]:
+    first_name = (getattr(user, "first_name", "") or "").strip()
+    last_name = (getattr(user, "last_name", "") or "").strip()
+    username = (getattr(user, "username", "") or "").strip()
+
+    full_name = f"{first_name} {last_name}".strip()
+    if full_name and username:
+        label = f"{full_name} (@{username})"
+    elif full_name:
+        label = full_name
+    elif username:
+        label = f"@{username}"
+    else:
+        label = "User"
+
+    user_id = getattr(user, "id", "Unknown")
+    return f"<b>{html.escape(label)}</b>", str(user_id)
+
+
+async def _extract_user_info(message: Any, status_message: Any = None, client: Any = None) -> tuple[str, str]:
+    for msg in (message, getattr(message, "reply_to_message", None) if message else None, status_message, getattr(status_message, "reply_to_message", None) if status_message else None):
+        user = getattr(msg, "from_user", None) if msg else None
+        if user:
+            return _format_user_object(user)
+
+    for msg in (message, getattr(message, "reply_to_message", None) if message else None, status_message):
+        sender_chat = getattr(msg, "sender_chat", None) if msg else None
         if sender_chat:
             title = html.escape(str(getattr(sender_chat, "title", None) or "Channel"))
             chat_id = getattr(sender_chat, "id", "Unknown")
             return f"<b>{title}</b>", str(chat_id)
-        chat = getattr(message, "chat", None)
-        if chat and getattr(chat, "type", None) and str(getattr(chat, "type", "")).lower().endswith("private"):
+
+    for msg in (message, status_message):
+        chat = getattr(msg, "chat", None) if msg else None
+        chat_id = getattr(chat, "id", None) if chat else None
+        if isinstance(chat_id, int) and chat_id > 0:
+            if client and hasattr(client, "get_users"):
+                try:
+                    fetched = await client.get_users(chat_id)
+                    if isinstance(fetched, list) and fetched:
+                        fetched = fetched[0]
+                    if fetched:
+                        return _format_user_object(fetched)
+                except Exception:
+                    LOGGER.debug("Could not fetch user details for %s", chat_id, exc_info=True)
             first_name = (getattr(chat, "first_name", "") or "").strip()
             last_name = (getattr(chat, "last_name", "") or "").strip()
-            full_name = f"{first_name} {last_name}".strip() or getattr(chat, "username", None) or "User"
-            return f"<b>{html.escape(full_name)}</b>", str(getattr(chat, "id", "Unknown"))
-        return "<b>User</b>", "Unknown"
+            username = (getattr(chat, "username", "") or "").strip()
+            label = f"{first_name} {last_name}".strip() or (f"@{username}" if username else "User")
+            return f"<b>{html.escape(label)}</b>", str(chat_id)
 
-    first_name = (getattr(user, "first_name", "") or "").strip()
-    last_name = (getattr(user, "last_name", "") or "").strip()
-    full_name = (
-        f"{first_name} {last_name}".strip()
-        or getattr(user, "username", None)
-        or "User"
-    )
-    user_id = getattr(user, "id", "Unknown")
-    return f"<b>{html.escape(full_name)}</b>", str(user_id)
+    return "<b>User</b>", "Unknown"
 
 
 def _extract_url_from_text(text_value: Optional[str]) -> Optional[str]:
@@ -176,7 +203,12 @@ def _extract_url_from_text(text_value: Optional[str]) -> Optional[str]:
     return None
 
 
-def _extract_source_url(message: Any, file_path: str, source_url: Optional[str] = None) -> str:
+def _extract_source_url(
+    message: Any,
+    status_message: Any,
+    file_path: str,
+    source_url: Optional[str] = None,
+) -> str:
     if source_url:
         found = _extract_url_from_text(source_url) or str(source_url).strip()
         if found:
@@ -185,6 +217,8 @@ def _extract_source_url(message: Any, file_path: str, source_url: Optional[str] 
     candidates = [
         message,
         getattr(message, "reply_to_message", None) if message else None,
+        status_message,
+        getattr(status_message, "reply_to_message", None) if status_message else None,
     ]
     for item in candidates:
         if not item:
@@ -196,15 +230,17 @@ def _extract_source_url(message: Any, file_path: str, source_url: Optional[str] 
     return Path(file_path).name
 
 
-def _format_channel_log_message(
+async def _format_channel_log_message(
     message: Any,
+    status_message: Any,
+    client: Any,
     file_path: str,
     result: dict,
     source_url: Optional[str] = None,
 ) -> str:
-    user_display, user_id = _extract_user_info(message)
+    user_display, user_id = await _extract_user_info(message, status_message=status_message, client=client)
     resolved_url = html.escape(
-        _extract_source_url(message, file_path, source_url=source_url),
+        _extract_source_url(message, status_message, file_path, source_url=source_url),
         quote=True,
     )
     file_name = html.escape(str(result.get("name") or Path(file_path).name))
@@ -252,8 +288,10 @@ async def _send_channel_log(
         return
 
     user_caption = _build_gdrive_text(result)
-    channel_details = _format_channel_log_message(
+    channel_details = await _format_channel_log_message(
         origin,
+        status_message,
+        client,
         file_path,
         result,
         source_url=source_url,
@@ -431,7 +469,10 @@ async def upload_and_reply(
     source_message: Any = None,
     log_channel_id: Optional[Any] = None,
     source_url: Optional[str] = None,
+    url: Optional[str] = None,
+    leech_url: Optional[str] = None,
 ) -> dict:
+    resolved_url = source_url or url or leech_url
     try:
         await status_message.edit_text(
             "📤 <b>Uploading to Google Drive...</b>\n\n"
@@ -477,7 +518,7 @@ async def upload_and_reply(
             banner=banner,
             keyboard=keyboard,
             source_message=source_message,
-            source_url=source_url,
+            source_url=resolved_url,
             channel_id=log_channel_id,
         )
 
