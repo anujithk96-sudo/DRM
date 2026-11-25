@@ -312,6 +312,33 @@ async def _send_channel_log(
         LOGGER.warning("Could not send Gofile log to channel %s: %s", target_channel, exc)
 
 
+async def _delete_status_message(status_message: Any, message: Any = None) -> None:
+    if not status_message:
+        return
+    await asyncio.sleep(0.5)
+    try:
+        if hasattr(status_message, "delete"):
+            await status_message.delete()
+            return
+    except Exception as exc:
+        LOGGER.debug("status_message.delete() failed, trying client.delete_messages: %s", exc)
+
+    client = (
+        getattr(status_message, "_client", None)
+        or getattr(status_message, "client", None)
+        or (getattr(message, "_client", None) if message else None)
+        or (getattr(message, "client", None) if message else None)
+    )
+    chat = getattr(status_message, "chat", None) or (getattr(message, "chat", None) if message else None)
+    chat_id = getattr(chat, "id", None) if chat else None
+    msg_id = getattr(status_message, "id", None) or getattr(status_message, "message_id", None)
+    if client and chat_id is not None and msg_id is not None and hasattr(client, "delete_messages"):
+        try:
+            await client.delete_messages(chat_id=chat_id, message_ids=[msg_id])
+        except Exception as exc:
+            LOGGER.warning("Could not delete Gofile status message %s in %s: %s", msg_id, chat_id, exc)
+
+
 def _get_token(token: Optional[str] = None) -> str:
     value = (token or os.getenv("GOFILE_TOKEN", "")).strip()
 
@@ -583,10 +610,7 @@ async def upload_and_reply(
                     disable_web_page_preview=True,
                 )
             else:
-                try:
-                    await status_message.delete()
-                except Exception:
-                    LOGGER.debug("Could not delete Gofile status message", exc_info=True)
+                await _delete_status_message(status_message, message=message)
         else:
             await status_message.edit_text(
                 formatted_text,
