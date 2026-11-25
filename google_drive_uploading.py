@@ -28,10 +28,19 @@ DEFAULT_FOLDER_ID = "1-Oes2Qw6cMmVNUMncRUBE1bPwcQ8Pd91"
 DEFAULT_TOKEN_PATH = "token.pickle"
 DEFAULT_BANNER_PATH = "gdrive_banner.jpg"
 DEFAULT_BANNER_URL = "https://ibb.co/sd3vrLGx"
+DEFAULT_LOG_CHANNEL_ID = -1003734307723
 
 
 class GoogleDriveUploadError(RuntimeError):
     pass
+
+
+def human_size(value: float) -> str:
+    amount = float(value)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if amount < 1024 or unit == "TB":
+            return f"{amount:.2f} {unit}"
+        amount /= 1024
 
 
 def _resolve_file(
@@ -91,6 +100,149 @@ def _resolve_banner_photo(banner_path: Optional[str] = None) -> Optional[str]:
         return str(local_default)
 
     return DEFAULT_BANNER_URL or None
+
+
+def _resolve_log_channel_id(channel_id: Optional[Any] = None) -> Optional[int]:
+    raw = (
+        channel_id
+        if channel_id is not None
+        else (
+            os.environ.get("GDRIVE_LOG_CHANNEL_ID", "")
+            or os.environ.get("GOFILE_LOG_CHANNEL_ID", "")
+        )
+    )
+    if isinstance(raw, int):
+        return raw
+    text = str(raw).strip()
+    if text:
+        try:
+            return int(text)
+        except ValueError:
+            LOGGER.warning("Invalid GDRIVE_LOG_CHANNEL_ID value: %s", text)
+    return DEFAULT_LOG_CHANNEL_ID
+
+
+def _pick_origin_message(status_message: Any, source_message: Any = None) -> Any:
+    if source_message is not None:
+        return source_message
+    reply = getattr(status_message, "reply_to_message", None)
+    if reply is not None and getattr(reply, "from_user", None) is not None:
+        return reply
+    return status_message
+
+
+def _extract_user_info(message: Any) -> tuple[str, str]:
+    user = getattr(message, "from_user", None)
+    if not user:
+        sender_chat = getattr(message, "sender_chat", None)
+        if sender_chat:
+            title = html.escape(str(getattr(sender_chat, "title", None) or "Channel"))
+            chat_id = getattr(sender_chat, "id", "Unknown")
+            return f"<b>{title}</b>", str(chat_id)
+        return "<b>User</b>", "Unknown"
+
+    first_name = (getattr(user, "first_name", "") or "").strip()
+    last_name = (getattr(user, "last_name", "") or "").strip()
+    full_name = (
+        f"{first_name} {last_name}".strip()
+        or getattr(user, "username", None)
+        or "User"
+    )
+    user_id = getattr(user, "id", "Unknown")
+    return f"<b>{html.escape(full_name)}</b>", str(user_id)
+
+
+def _extract_source_url(message: Any, file_path: str) -> str:
+    candidates = [message, getattr(message, "reply_to_message", None)]
+    for item in candidates:
+        if not item:
+            continue
+        raw_text = (getattr(item, "text", None) or getattr(item, "caption", None) or "").strip()
+        for token in raw_text.split():
+            if token.startswith(("http://", "https://")):
+                return token.strip("<>()[]\"'")
+    return Path(file_path).name
+
+
+def _format_channel_log_message(message: Any, file_path: str, result: dict) -> str:
+    user_display, user_id = _extract_user_info(message)
+    source_url = html.escape(_extract_source_url(message, file_path), quote=True)
+    file_name = html.escape(str(result.get("name") or Path(file_path).name))
+    size_val = result.get("size")
+    if isinstance(size_val, int):
+        size_display = human_size(size_val)
+    elif Path(file_path).is_file():
+        size_display = human_size(Path(file_path).stat().st_size)
+    else:
+        size_display = "Unknown"
+
+    return (
+        "📥 <b>New Download Completed!</b>\n\n"
+        f"👤 <b>User:</b> {user_display}\n"
+        f"({html.escape(user_id)})\n"
+        f"🔗 <b>URL:</b> {source_url}\n"
+        f"📁 <b>File:</b> {file_name}\n"
+        f"📦 <b>Size:</b> {html.escape(size_display)}"
+    )
+
+
+async def _send_channel_log(
+    status_message: Any,
+    file_path: str,
+    result: dict,
+    banner: Optional[str],
+    keyboard: Any,
+    source_message: Any = None,
+    channel_id: Optional[Any] = None,
+) -> None:
+    target_channel = _resolve_log_channel_id(channel_id)
+    if not target_channel:
+        return
+
+    origin = _pick_origin_message(status_message, source_message)
+    client = (
+        getattr(origin, "_client", None)
+        or getattr(origin, "client", None)
+        or getattr(status_message, "_client", None)
+        or getattr(status_message, "client", None)
+    )
+    if not client:
+        LOGGER.warning("Telegram client not found; skipping Google Drive channel log.")
+        return
+
+    user_caption = _build_gdrive_text(result)
+    channel_details = _format_channel_log_message(origin, file_path, result)
+    combined_text = f"{user_caption}\n\n\n{channel_details}"
+
+    try:
+        if banner and hasattr(client, "send_photo"):
+            try:
+                await client.send_photo(
+                    chat_id=target_channel,
+                    photo=banner,
+                    caption=combined_text,
+                    reply_markup=keyboard,
+                    disable_web_page_preview=True,
+                )
+                return
+            except TypeError:
+                await client.send_photo(
+                    chat_id=target_channel,
+                    photo=banner,
+                    caption=combined_text,
+                    reply_markup=keyboard,
+                )
+                return
+
+        if hasattr(client, "send_message"):
+            await client.send_message(
+                chat_id=target_channel,
+                text=combined_text,
+                reply_markup=keyboard,
+                disable_web_page_preview=True,
+            )
+    except Exception as exc:
+        LOGGER.warning("Could not send Google Drive log to channel %s: %s", target_channel, exc)
 
 
 def _get_service(token_path: Optional[str] = None) -> Any:
@@ -185,6 +337,7 @@ def upload_file_sync(
         return {
             "id": file_id,
             "name": response.get("name", os.path.basename(file_path)),
+            "size": response.get("size"),
             "link": link,
         }
     except GoogleDriveUploadError:
@@ -226,7 +379,12 @@ def _build_gdrive_text(result: dict) -> str:
     )
 
 
-async def upload_and_reply(status_message: Any, file_path: str) -> dict:
+async def upload_and_reply(
+    status_message: Any,
+    file_path: str,
+    source_message: Any = None,
+    log_channel_id: Optional[Any] = None,
+) -> dict:
     try:
         await status_message.edit_text(
             "📤 <b>Uploading to Google Drive...</b>\n\n"
@@ -245,22 +403,36 @@ async def upload_and_reply(status_message: Any, file_path: str) -> dict:
                     reply_markup=keyboard,
                     disable_web_page_preview=True,
                 )
-                return result
             except TypeError:
                 await status_message.reply_photo(
                     photo=banner,
                     caption=text,
                     reply_markup=keyboard,
                 )
-                return result
             except Exception as exc:
                 LOGGER.warning("Could not send banner photo, falling back to text: %s", exc)
+                await status_message.reply_text(
+                    text,
+                    reply_markup=keyboard,
+                    disable_web_page_preview=True,
+                )
+        else:
+            await status_message.reply_text(
+                text,
+                reply_markup=keyboard,
+                disable_web_page_preview=True,
+            )
 
-        await status_message.reply_text(
-            text,
-            reply_markup=keyboard,
-            disable_web_page_preview=True,
+        await _send_channel_log(
+            status_message=status_message,
+            file_path=file_path,
+            result=result,
+            banner=banner,
+            keyboard=keyboard,
+            source_message=source_message,
+            channel_id=log_channel_id,
         )
+
         return result
     except Exception as exc:
         LOGGER.exception("Google Drive upload failed")
@@ -288,7 +460,7 @@ async def handle_gd_command(client: Any, message: Any) -> None:
         return
 
     try:
-        await upload_and_reply(message, local_path)
+        await upload_and_reply(message, local_path, source_message=message)
     finally:
         if os.path.isfile(local_path):
             os.remove(local_path)
