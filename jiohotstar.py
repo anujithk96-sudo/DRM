@@ -297,12 +297,17 @@ def _resolve_downloaded_file(ydl, info, outtmpl_path):
     return candidate
 
 
-def parse_jio_delivery_flags(text: str):
-    """Return cleaned text and the cloud destination requested by -go/-gd."""
+def parse_jio_delivery_flags(text: str, default_destination: str = "telegram"):
+    """Use -gd/-go when present; otherwise honor the user's Settings choice."""
     raw = text or ""
     has_gofile = bool(re.search(r"(?:^|\s)-go(?=\s|$)", raw, flags=re.IGNORECASE))
     has_gdrive = bool(re.search(r"(?:^|\s)-gd(?=\s|$)", raw, flags=re.IGNORECASE))
-    destination = "gdrive" if has_gdrive else "gofile" if has_gofile else "telegram"
+    if has_gdrive:
+        destination = "gdrive"
+    elif has_gofile:
+        destination = "gofile"
+    else:
+        destination = default_destination if default_destination in {"telegram", "gdrive", "gofile"} else "telegram"
     cleaned = re.sub(r"(?:^|\s)-go(?=\s|$)", " ", raw, flags=re.IGNORECASE)
     cleaned = re.sub(r"(?:^|\s)-gd(?=\s|$)", " ", cleaned, flags=re.IGNORECASE)
     return cleaned.strip(), destination
@@ -463,7 +468,9 @@ def register_jiohotstar_handlers(
     async def handle_user_inputs(client, message):
         user_id = message.from_user.id
         text = message.text.strip() if message.text else ""
-        cleaned_text, destination = parse_jio_delivery_flags(text)
+        user_prefs = (settings_provider(user_id) or {}) if settings_provider else {}
+        default_destination = user_prefs.get("destination", "telegram")
+        cleaned_text, destination = parse_jio_delivery_flags(text, default_destination)
         url_match = re.search(r"https?://[^\s]+", cleaned_text)
         extracted_url = url_match.group(0) if url_match else cleaned_text
 

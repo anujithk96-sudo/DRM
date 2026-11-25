@@ -36,7 +36,10 @@ from youtube_formats import (
 from gofile_engine import GoFile
 from gofile_uploading import GoFileUploader
 from google_drive_uploading import GoogleDriveUploader
-from leech import has_google_drive_flag, remove_google_drive_flag
+from leech import (
+    has_google_drive_flag, remove_google_drive_flag,
+    get_delivery_destination_from_text, remove_delivery_destination_flags,
+)
 
 # Logging Setup
 logging.basicConfig(level=logging.INFO)
@@ -211,6 +214,7 @@ register_jiohotstar_handlers(
         "format": get_user_video_format(user_id),
         "mode": USER_FILE_MODES.get(user_id, "video"),
         "release_tag": get_user_release_tag(user_id),
+        "destination": get_user_delivery_destination(user_id),
     },
     database_channel_id=DATABASE_CHANNEL_ID,
     log_channel_id=LOG_CHANNEL_ID,
@@ -352,21 +356,13 @@ def get_user_delivery_destination(user_id):
     return destination if destination in DELIVERY_DESTINATIONS else "telegram"
 
 def get_destination_from_flags(text, user_id=None):
-    text = text or ""
-    has_gofile = bool(re.search(r"(?:^|\s)-go(?:\s|$)", text, flags=re.IGNORECASE))
-    has_gdrive = bool(re.search(r"(?:^|\s)-gd(?:\s|$)", text, flags=re.IGNORECASE))
-    if has_gdrive:
-        destination = "gdrive"
-    elif has_gofile:
-        destination = "gofile"
-    else:
-        destination = get_user_delivery_destination(user_id) if user_id is not None else "telegram"
-    return destination, has_gofile, has_gdrive
+    default_destination = (
+        get_user_delivery_destination(user_id) if user_id is not None else "telegram"
+    )
+    return get_delivery_destination_from_text(text, default_destination)
 
 def remove_delivery_flags(text):
-    text = re.sub(r"(?:^|\s)-go(?=\s|$)", " ", text or "", flags=re.IGNORECASE)
-    text = re.sub(r"(?:^|\s)-gd(?=\s|$)", " ", text, flags=re.IGNORECASE)
-    return text.strip()
+    return remove_delivery_destination_flags(text)
 
 def destination_upload_flags(destination):
     return destination == "gofile", destination == "gdrive"

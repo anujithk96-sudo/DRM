@@ -92,3 +92,27 @@ def has_google_drive_flag(text: str) -> bool:
 def remove_google_drive_flag(text: str) -> str:
     import re
     return re.sub(r"(?:^|\s)-gd(?=\s|$)", " ", text or "", flags=re.IGNORECASE).strip()
+
+
+# Shared delivery-destination helpers used by bot.py and OTT handlers.
+DELIVERY_DESTINATIONS = ("telegram", "gdrive", "gofile")
+
+def get_delivery_destination_from_text(text: str, default_destination: str = "telegram"):
+    """Resolve -gd/-go first, otherwise use the user's Settings destination."""
+    import re
+    raw = text or ""
+    has_gofile = bool(re.search(r"(?:^|\s)-go(?=\s|$)", raw, flags=re.IGNORECASE))
+    has_gdrive = bool(re.search(r"(?:^|\s)-gd(?=\s|$)", raw, flags=re.IGNORECASE))
+    if has_gdrive:
+        destination = "gdrive"
+    elif has_gofile:
+        destination = "gofile"
+    else:
+        destination = default_destination if default_destination in DELIVERY_DESTINATIONS else "telegram"
+    return destination, has_gofile, has_gdrive
+
+def remove_delivery_destination_flags(text: str) -> str:
+    import re
+    cleaned = re.sub(r"(?:^|\s)-go(?=\s|$)", " ", text or "", flags=re.IGNORECASE)
+    cleaned = re.sub(r"(?:^|\s)-gd(?=\s|$)", " ", cleaned, flags=re.IGNORECASE)
+    return cleaned.strip()
