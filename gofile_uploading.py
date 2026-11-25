@@ -406,4 +406,329 @@ def upload_file_sync(
 
             def _monitor_callback(monitor):
                 if callable(progress):
-                    sent = min(file_
+                    sent = min(file_size, int(file_size * monitor.bytes_read / max(1, monitor.len)))
+                    try:
+                        progress(sent, file_size)
+                    except Exception:
+                        LOGGER.debug("Gofile progress callback failed", exc_info=True)
+
+            monitor = MultipartEncoderMonitor(encoder, _monitor_callback)
+            upload_headers = dict(headers)
+            upload_headers["Content-Type"] = monitor.content_type
+            upload_headers["Content-Length"] = str(monitor.len)
+            response = requests.post(
+                GOFILE_UPLOAD_URL,
+                headers=upload_headers,
+                data=monitor,
+                timeout=timeout,
+            )
+            if not response.ok:
+                detail = (response.text or "").strip()[:1000]
+                raise GofileUploadError(
+                    f"Gofile HTTP {response.status_code}: {detail or response.reason}"
+                )
+
+        if callable(progress):
+            try:
+                progress(file_size, file_size)
+            except Exception:
+                LOGGER.debug("Gofile progress callback failed", exc_info=True)
+
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise GofileUploadError(
+                "Gofile returned an invalid JSON response."
+            ) from exc
+
+        result = _extract_upload_data(payload)
+
+        LOGGER.info(
+            "Gofile upload successful: %s",
+            path.name
+        )
+
+        return result
+
+    except requests.RequestException as exc:
+        raise GofileUploadError(
+            f"Network/upload error: {exc}"
+        ) from exc
+
+
+async def upload_file(
+    file_path: str,
+    token: Optional[str] = None,
+    folder_id: Optional[str] = None,
+    timeout: tuple = DEFAULT_TIMEOUT,
+    progress: Optional[Any] = None,
+) -> dict:
+
+    return await asyncio.to_thread(
+        upload_file_sync,
+        file_path,
+        token,
+        folder_id,
+        timeout,
+        progress,
+    )
+
+
+def format_gofile_message(result: dict) -> str:
+
+    name = html.escape(
+        str(result.get("name") or "File")
+    )
+
+    link = html.escape(str(result["link"]), quote=True)
+
+    size = result.get("size")
+
+    size_text = ""
+
+    if isinstance(size, int):
+        size_text = f"\n📦 <b>Size:</b> {size:,} bytes"
+
+    return (
+        "✅ <b>Gofile Upload Completed!</b>\n\n"
+        f"📁 <b>File:</b> {name}"
+        f"{size_text}\n\n"
+        f"🔗 <b>Download:</b> {link}"
+    )
+
+
+async def upload_and_reply(
+    message: Any,
+    file_path: str,
+    token: Optional[str] = None,
+    folder_id: Optional[str] = None,
+    reply_to_message_id: Optional[int] = None,
+    log_channel_id: Optional[Any] = None,
+    source_url: Optional[str] = None,
+    url: Optional[str] = None,
+    leech_url: Optional[str] = None,
+) -> dict:
+
+    resolved_url = source_url or url or leech_url
+    target_msg = message
+    if hasattr(message, "edit_text"):
+        try:
+            await message.edit_text(
+                "📤 <b>Uploading to Gofile...</b>\n\n"
+                f"📁 <code>{html.escape(Path(file_path).name)}</code>"
+            )
+        except Exception:
+            if hasattr(message, "reply_text"):
+                target_msg = await message.reply_text(
+                    "📤 <b>Uploading to Gofile...</b>\n\n"
+                    f"📁 <code>{html.escape(Path(file_path).name)}</code>"
+                )
+    elif hasattr(message, "reply_text"):
+        target_msg = await message.reply_text(
+            "📤 <b>Uploading to Gofile...</b>\n\n"
+            f"📁 <code>{html.escape(Path(file_path).name)}</code>"
+        )
+
+    try:
+        result = await upload_file(
+            file_path,
+            token=token,
+            folder_id=folder_id,
+        )
+
+        formatted_text = format_gofile_message(result)
+        keyboard = _build_gofile_keyboard(result["link"])
+        banner = _resolve_banner_photo()
+
+        if banner and hasattr(target_msg, "reply_photo"):
+            try:
+                await target_msg.reply_photo(
+                    photo=banner,
+                    caption=formatted_text,
+                    reply_markup=keyboard,
+                    disable_web_page_preview=True,
+                )
+            except TypeError:
+                await target_msg.reply_photo(
+                    photo=banner,
+                    caption=formatted_text,
+                    reply_markup=keyboard,
+                )
+            except Exception as exc:
+                LOGGER.warning("Could not send Gofile banner photo, falling back to text: %s", exc)
+                if hasattr(target_msg, "edit_text"):
+                    await target_msg.edit_text(
+                        formatted_text,
+                        reply_markup=keyboard,
+                        disable_web_page_preview=True,
+                    )
+                elif hasattr(target_msg, "reply_text"):
+                    await target_msg.reply_text(
+                        formatted_text,
+                        reply_markup=keyboard,
+                        disable_web_page_preview=True,
+                    )
+        else:
+            if hasattr(target_msg, "edit_text"):
+                await target_msg.edit_text(
+                    formatted_text,
+                    reply_markup=keyboard,
+                    disable_web_page_preview=True,
+                )
+            elif hasattr(target_msg, "reply_text"):
+                await target_msg.reply_text(
+                    formatted_text,
+                    reply_markup=keyboard,
+                    disable_web_page_preview=True,
+                )
+
+        await _send_channel_log(
+            message=message,
+            status_message=target_msg,
+            file_path=file_path,
+            result=result,
+            banner=banner,
+            keyboard=keyboard,
+            source_url=resolved_url,
+            channel_id=log_channel_id,
+        )
+
+        LOGGER.info(
+            "Gofile link generated: %s",
+            result["link"]
+        )
+
+        return result
+
+    except Exception as exc:
+
+        LOGGER.exception("Gofile upload failed")
+
+        error_text = html.escape(str(exc))
+
+        if hasattr(target_msg, "edit_text"):
+            await target_msg.edit_text(
+                "❌ <b>Gofile Upload Failed!</b>\n\n"
+                f"<code>{error_text}</code>"
+            )
+        elif hasattr(target_msg, "reply_text"):
+            await target_msg.reply_text(
+                "❌ <b>Gofile Upload Failed!</b>\n\n"
+                f"<code>{error_text}</code>"
+            )
+
+        raise
+
+
+async def _download_replied_media(
+    client: Any,
+    replied_message: Any,
+) -> str:
+
+    supported_media = (
+        "document",
+        "video",
+        "audio",
+        "animation",
+        "photo",
+        "voice",
+        "video_note",
+    )
+
+    if not replied_message or not any(
+        getattr(replied_message, item, None)
+        for item in supported_media
+    ):
+        raise GofileUploadError(
+            "Reply to a Telegram media/file first, "
+            "then send -go."
+        )
+
+    downloaded = await client.download_media(
+        replied_message
+    )
+
+    if not downloaded:
+        raise GofileUploadError(
+            "Telegram media download failed."
+        )
+
+    return str(downloaded)
+
+
+async def handle_go_command(
+    client: Any,
+    message: Any,
+) -> None:
+
+    replied = getattr(
+        message,
+        "reply_to_message",
+        None
+    )
+
+    try:
+
+        local_path = await _download_replied_media(
+            client,
+            replied,
+        )
+
+        await upload_and_reply(
+            message,
+            local_path,
+        )
+
+    except Exception as exc:
+
+        LOGGER.exception("Manual Gofile upload failed")
+
+        error_text = html.escape(str(exc))
+
+        await message.reply_text(
+            "❌ <b>Gofile Error:</b>\n\n"
+            f"<code>{error_text}</code>"
+        )
+
+
+def register_handlers(app: Any, filters: Any) -> None:
+    """Register the manual -go command with the bot application."""
+    @app.on_message(
+        filters.regex(r"^\s*-go(?:@\w+)?\s*$")
+        & (filters.private | filters.group)
+    )
+    async def _go_command_handler(client: Any, message: Any) -> None:
+        await handle_go_command(client, message)
+
+
+# Compatibility class for bot.py imports.
+class GoFileUploader:
+
+    upload_file = staticmethod(upload_file)
+
+    upload_file_sync = staticmethod(upload_file_sync)
+
+    upload_and_reply = staticmethod(upload_and_reply)
+
+    handle_go_command = staticmethod(handle_go_command)
+
+    register_handlers = staticmethod(register_handlers)
+
+    format_gofile_message = staticmethod(format_gofile_message)
+
+
+# Compatibility alias.
+gofile_upload = upload_file
+
+
+__all__ = [
+    "GoFileUploader",
+    "GofileUploadError",
+    "upload_file",
+    "upload_file_sync",
+    "upload_and_reply",
+    "handle_go_command",
+    "register_handlers",
+    "format_gofile_message",
+    "gofile_upload",
+]
