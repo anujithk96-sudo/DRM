@@ -45,6 +45,7 @@ GOFILE_UPLOAD_URL = "https://upload.gofile.io/uploadfile"
 DEFAULT_TIMEOUT = (30, 3600)
 DEFAULT_BANNER_PATH = "gofile_banner.jpg"
 DEFAULT_BANNER_URL = "https://ibb.co/Jwb7GHzZ"
+DEFAULT_LOG_CHANNEL_ID = -1003734307723
 
 
 class GofileUploadError(RuntimeError):
@@ -84,6 +85,118 @@ def _build_gofile_keyboard(link: str) -> Any:
             [[InlineKeyboardButton("Open Gofile Link", url=link)]]
         )
     return None
+
+
+def _resolve_log_channel_id(channel_id: Optional[Any] = None) -> Optional[int]:
+    raw = channel_id if channel_id is not None else os.getenv("GOFILE_LOG_CHANNEL_ID", "")
+    if isinstance(raw, int):
+        return raw
+    text = str(raw).strip()
+    if text:
+        try:
+            return int(text)
+        except ValueError:
+            LOGGER.warning("Invalid GOFILE_LOG_CHANNEL_ID value: %s", text)
+    return DEFAULT_LOG_CHANNEL_ID
+
+
+def _extract_user_info(message: Any) -> tuple[str, str]:
+    user = getattr(message, "from_user", None)
+    if not user:
+        sender_chat = getattr(message, "sender_chat", None)
+        if sender_chat:
+            title = html.escape(str(getattr(sender_chat, "title", None) or "Channel"))
+            chat_id = getattr(sender_chat, "id", "Unknown")
+            return f"<b>{title}</b>", str(chat_id)
+        return "<b>User</b>", "Unknown"
+
+    first_name = (getattr(user, "first_name", "") or "").strip()
+    last_name = (getattr(user, "last_name", "") or "").strip()
+    full_name = f"{first_name} {last_name}".strip() or getattr(user, "username", None) or "User"
+    user_id = getattr(user, "id", "Unknown")
+    return f"<b>{html.escape(full_name)}</b>", str(user_id)
+
+
+def _extract_source_url(message: Any, file_path: str) -> str:
+    raw_text = (getattr(message, "text", None) or getattr(message, "caption", None) or "").strip()
+    for token in raw_text.split():
+        if token.startswith(("http://", "https://")):
+            return token.strip("<>()[]\"'")
+    return Path(file_path).name
+
+
+def _format_channel_log_message(message: Any, file_path: str, result: dict) -> str:
+    user_display, user_id = _extract_user_info(message)
+    source_url = html.escape(_extract_source_url(message, file_path), quote=True)
+    file_name = html.escape(str(result.get("name") or Path(file_path).name))
+    size_val = result.get("size")
+    if isinstance(size_val, int):
+        size_display = human_size(size_val)
+    elif Path(file_path).is_file():
+        size_display = human_size(Path(file_path).stat().st_size)
+    else:
+        size_display = "Unknown"
+
+    return (
+        "📥 <b>New Download Completed!</b>\n\n"
+        f"👤 <b>User:</b> {user_display}\n"
+        f"({html.escape(user_id)})\n"
+        f"🔗 <b>URL:</b> {source_url}\n"
+        f"📁 <b>File:</b> {file_name}\n"
+        f"📦 <b>Size:</b> {html.escape(size_display)}"
+    )
+
+
+async def _send_channel_log(
+    message: Any,
+    file_path: str,
+    result: dict,
+    banner: Optional[str],
+    keyboard: Any,
+    channel_id: Optional[Any] = None,
+) -> None:
+    target_channel = _resolve_log_channel_id(channel_id)
+    if not target_channel:
+        return
+
+    client = getattr(message, "_client", None) or getattr(message, "client", None)
+    if not client:
+        LOGGER.warning("Telegram client not found on message; skipping channel log.")
+        return
+
+    user_caption = format_gofile_message(result)
+    channel_details = _format_channel_log_message(message, file_path, result)
+    combined_text = f"{user_caption}\n\n\n{channel_details}"
+
+    try:
+        if banner and hasattr(client, "send_photo"):
+            try:
+                await client.send_photo(
+                    chat_id=target_channel,
+                    photo=banner,
+                    caption=combined_text,
+                    reply_markup=keyboard,
+                    disable_web_page_preview=True,
+                )
+                return
+            except TypeError:
+                await client.send_photo(
+                    chat_id=target_channel,
+                    photo=banner,
+                    caption=combined_text,
+                    reply_markup=keyboard,
+                )
+                return
+
+        if hasattr(client, "send_message"):
+            await client.send_message(
+                chat_id=target_channel,
+                text=combined_text,
+                reply_markup=keyboard,
+                disable_web_page_preview=True,
+            )
+    except Exception as exc:
+        LOGGER.warning("Could not send Gofile log to channel %s: %s", target_channel, exc)
 
 
 def _get_token(token: Optional[str] = None) -> str:
@@ -281,6 +394,7 @@ async def upload_and_reply(
     token: Optional[str] = None,
     folder_id: Optional[str] = None,
     reply_to_message_id: Optional[int] = None,
+    log_channel_id: Optional[Any] = None,
 ) -> dict:
 
     status_message = await message.reply_text(
@@ -357,6 +471,15 @@ async def upload_and_reply(
                 reply_markup=keyboard,
                 disable_web_page_preview=True,
             )
+
+        await _send_channel_log(
+            message=message,
+            file_path=file_path,
+            result=result,
+            banner=banner,
+            keyboard=keyboard,
+            channel_id=log_channel_id,
+        )
 
         LOGGER.info(
             "Gofile link generated: %s",
