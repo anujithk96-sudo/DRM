@@ -11,8 +11,6 @@ from urllib.parse import urlparse
 
 import requests
 import yt_dlp
-from gofile_uploading import GoFileUploader
-from google_drive_uploading import GoogleDriveUploader
 from hachoir.metadata import extractMetadata
 from hachoir.parser import createParser
 from pyrogram import Client, filters
@@ -300,18 +298,6 @@ def register_jiohotstar_handlers(
     app: Client, premium_check=None, admin_ids=None,
     settings_provider=None, database_channel_id=None, log_channel_id=None
 ):
-    async def upload_jio_file(status_msg, file_path, destination, chat_id, media_type="video", caption=None, title=None, duration=None, thumb=None):
-        destination = destination or "telegram"
-        if destination == "gdrive":
-            await status_msg.edit_text("📤 Uploading to Google Drive...")
-            return await GoogleDriveUploader.upload_and_reply(status_msg, file_path, log_channel_id=log_channel_id, source_url=None)
-        if destination == "gofile":
-            await status_msg.edit_text("📤 Uploading to Gofile...")
-            return await GoFileUploader.upload_and_reply(status_msg, file_path, log_channel_id=log_channel_id)
-        if media_type == "audio":
-            return await client.send_audio(chat_id=chat_id, audio=file_path, title=title, caption=caption, parse_mode=ParseMode.HTML)
-        return await client.send_video(chat_id=chat_id, video=file_path, file_name=os.path.basename(file_path),
-                                       duration=duration, thumb=thumb, caption=caption, parse_mode=ParseMode.HTML)
     """Register JioHotstar handlers with the bot's shared subscription system."""
     premium_check = premium_check or (lambda _user_id: False)
     admin_ids = set(admin_ids or [])
@@ -463,12 +449,8 @@ def register_jiohotstar_handlers(
     async def handle_user_inputs(client, message):
         user_id = message.from_user.id
         text = message.text.strip() if message.text else ""
-        go_flag = bool(re.search(r"(?:^|\s)-go(?:\s|$)", text, flags=re.IGNORECASE))
-        gd_flag = bool(re.search(r"(?:^|\s)-gd(?:\s|$)", text, flags=re.IGNORECASE))
-        flag_destination = "gdrive" if gd_flag else "gofile" if go_flag else None
-        cleaned_text = re.sub(r"(?:^|\s)-(?:go|gd)(?=\s|$)", " ", text, flags=re.IGNORECASE).strip()
-        url_match = re.search(r"https?://[^\s]+", cleaned_text)
-        extracted_url = url_match.group(0) if url_match else cleaned_text
+        url_match = re.search(r"https?://[^\s]+", text)
+        extracted_url = url_match.group(0) if url_match else text
 
         if any(p in extracted_url for p in ["hotstar.com", "jiocinema.com", "jiohotstar.com"]):
             if not has_jio_access(user_id):
@@ -485,8 +467,8 @@ def register_jiohotstar_handlers(
                 )
                 return
 
-            name_match = re.search(r"(?:^|\s)-n(?:\s+|=)(.+?)\s*$", cleaned_text, flags=re.IGNORECASE)
-            url = url_match.group(0).rstrip(".,)") if url_match else cleaned_text.strip()
+            name_match = re.search(r"(?:^|\s)-n(?:\s+|=)(.+?)\s*$", text, flags=re.IGNORECASE)
+            url = url_match.group(0).rstrip(".,)") if url_match else text.strip()
             custom_name = name_match.group(1).strip() if name_match else None
             if custom_name:
                 custom_name = re.sub(r"\s+", " ", custom_name).strip()
@@ -558,7 +540,6 @@ def register_jiohotstar_handlers(
                     "selected_langs": [],
                     "info": info,
                     "web_title": web_title,
-                    "destination": flag_destination,
                 }
 
                 yt_thumb_path = None
@@ -800,13 +781,13 @@ def register_jiohotstar_handlers(
                 os.rename(raw_mp3_path, final_mp3_path)
             filename = final_mp3_path
 
-            prefs = settings_provider(user_id) or {}
-            destination = (USER_URLS.get(user_id, {}).get("destination") or prefs.get("deliver_to") or "telegram")
-            await status_msg.edit_text(f"📤 Uploading MP3 to {destination.title()}...")
-            sent_msg = await upload_jio_file(
-                status_msg, filename, destination, callback_query.message.chat.id,
-                media_type="audio", title=os.path.basename(filename),
+            await status_msg.edit_text("📤 Uploading MP3 to Telegram...")
+            sent_msg = await client.send_audio(
+                chat_id=callback_query.message.chat.id,
+                audio=filename,
+                title=os.path.basename(filename),
                 caption=f"🎵 <b>{html.escape(os.path.basename(filename))}</b>\n🎧 Format: <b>MP3</b>",
+                parse_mode=ParseMode.HTML,
             )
             # Store every successfully uploaded JioHotstar media item in the database channel.
             try:
@@ -1002,9 +983,7 @@ def register_jiohotstar_handlers(
                         os.rename(filename, tagged)
                         filename = tagged
 
-            prefs = settings_provider(user_id) or {}
-            destination = (USER_URLS.get(user_id, {}).get("destination") or prefs.get("deliver_to") or "telegram")
-            await status_msg.edit_text(f"📤 Uploading to {destination.title()}...", reply_markup=cancel_keyboard)
+            await status_msg.edit_text("📤 Uploading to Telegram...", reply_markup=cancel_keyboard)
 
             if user_id in USER_THUMBNAILS and os.path.exists(USER_THUMBNAILS[user_id]):
                 thumb_path = USER_THUMBNAILS[user_id]
@@ -1020,14 +999,19 @@ def register_jiohotstar_handlers(
             ext_label = os.path.splitext(file_name)[1].lstrip(".").upper() or "MP4"
             duration = get_video_duration(filename)
 
-            sent_msg = await upload_jio_file(
-                status_msg, filename, destination, callback_query.message.chat.id,
+            sent_msg = await client.send_video(
+                chat_id=callback_query.message.chat.id,
+                video=filename,
+                file_name=file_name,
+                duration=duration,
+                thumb=thumb_path,
                 caption=(
                     f"📹 <b>{html.escape(file_name)}</b>\n"
                     f"🎯 Quality: <b>{quality}p</b> | 🔊 Audio: <b>{langs_str}</b> | 📁 Format: <b>{ext_label}</b>\n\n"
                     f"&gt; <b>Powered by Anujith &amp; Vishnu❤️</b>\n"
                     f"&gt; <b>@Allu_Otts</b>"
-                ), duration=duration, thumb=thumb_path,
+                ),
+                parse_mode=ParseMode.HTML,
             )
             try:
                 if sent_msg and database_channel_id:
@@ -1210,9 +1194,7 @@ def register_jiohotstar_handlers(
                     os.rename(filename, new_filename)
                 filename = new_filename
 
-            prefs = settings_provider(user_id) or {}
-            destination = (USER_URLS.get(user_id, {}).get("destination") or prefs.get("deliver_to") or "telegram")
-            await status_msg.edit_text(f"📤 Uploading to {destination.title()}...", reply_markup=cancel_keyboard)
+            await status_msg.edit_text("📤 Uploading to Telegram...", reply_markup=cancel_keyboard)
 
             if user_id in USER_THUMBNAILS and os.path.exists(USER_THUMBNAILS[user_id]):
                 thumb_path = USER_THUMBNAILS[user_id]
@@ -1243,9 +1225,14 @@ def register_jiohotstar_handlers(
                 + (f"🏷️ <b>Release Tag:</b> {html.escape(release_tag)}\\n" if release_tag else "")
                 + "\\n&gt; <b>Powered by Anujith &amp; Vishnu❤️</b>\\n&gt; <b>@Allu_Otts</b>"
             )
-            sent_msg = await upload_jio_file(
-                status_msg, filename, destination, callback_query.message.chat.id,
-                caption=caption, duration=duration, thumb=thumb_path,
+            sent_msg = await client.send_video(
+                chat_id=callback_query.message.chat.id,
+                video=filename,
+                file_name=file_name,
+                duration=duration,
+                thumb=thumb_path,
+                caption=caption,
+                parse_mode=ParseMode.HTML,
             )
             try:
                 if database_channel_id:
