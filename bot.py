@@ -13,6 +13,7 @@ import tempfile
 import shutil
 import html
 import json
+from types import SimpleNamespace
 from datetime import datetime, timedelta
 from urllib.parse import urlparse
 from pyrogram import Client, filters, idle, StopPropagation
@@ -210,6 +211,7 @@ register_jiohotstar_handlers(
         "format": get_user_video_format(user_id),
         "mode": USER_FILE_MODES.get(user_id, "video"),
         "release_tag": get_user_release_tag(user_id),
+        "deliver_to": get_user_upload_destination(user_id),
     },
     database_channel_id=DATABASE_CHANNEL_ID,
     log_channel_id=LOG_CHANNEL_ID,
@@ -336,6 +338,43 @@ def convert_video_to_user_format(file_path, user_id):
     os.remove(file_path)
     return target_path
 
+UPLOAD_DESTINATIONS_FILE = "upload_destinations.json"
+USER_UPLOAD_DESTINATIONS = {}
+
+def load_upload_destinations():
+    try:
+        with open(UPLOAD_DESTINATIONS_FILE, "r", encoding="utf-8") as file:
+            data = json.load(file)
+        return {int(uid): value for uid, value in data.items()
+                if value in {"telegram", "gdrive", "gofile"}}
+    except (FileNotFoundError, json.JSONDecodeError, OSError, ValueError, TypeError):
+        return {}
+
+USER_UPLOAD_DESTINATIONS = load_upload_destinations()
+# Per-request destination overrides from -go / -gd. They do not change the user's setting.
+USER_DOWNLOAD_DESTINATIONS = {}
+
+def save_upload_destinations():
+    temp_path = UPLOAD_DESTINATIONS_FILE + ".tmp"
+    with open(temp_path, "w", encoding="utf-8") as file:
+        json.dump({str(uid): dest for uid, dest in USER_UPLOAD_DESTINATIONS.items()},
+                  file, ensure_ascii=False, indent=2)
+    os.replace(temp_path, UPLOAD_DESTINATIONS_FILE)
+
+def get_user_upload_destination(user_id):
+    return USER_UPLOAD_DESTINATIONS.get(user_id, "telegram")
+
+def get_download_destination(user_id):
+    return USER_DOWNLOAD_DESTINATIONS.get(user_id) or get_user_upload_destination(user_id)
+
+def parse_upload_destination_flags(text):
+    text = text or ""
+    gofile = bool(re.search(r"(?:^|\s)-go(?:\s|$)", text, flags=re.IGNORECASE))
+    gdrive = has_google_drive_flag(text)
+    cleaned = re.sub(r"(?:^|\s)-(?:go|gd)(?=\s|$)", " ", text, flags=re.IGNORECASE).strip()
+    destination = "gdrive" if gdrive else "gofile" if gofile else None
+    return destination, cleaned
+
 def build_user_settings_keyboard(user_id):
     has_thumb = "Yes 🖼️" if user_id in USER_THUMBNAILS and USER_THUMBNAILS[user_id] else "No ❌"
     current_mode = USER_FILE_MODES.get(user_id, "video")
@@ -344,6 +383,7 @@ def build_user_settings_keyboard(user_id):
     return InlineKeyboardMarkup([
         [InlineKeyboardButton(f"Thumbnail Set: {has_thumb}", callback_data="set_thumb")],
         [InlineKeyboardButton(f"Mode: {mode_text}", callback_data="toggle_mode")],
+        [InlineKeyboardButton(f"☁️ Deliver to: { {'telegram': 'Telegram', 'gdrive': 'Google Drive', 'gofile': 'Gofile'}.get(get_user_upload_destination(user_id), 'Telegram') }", callback_data="toggle_upload_destination")],
         [InlineKeyboardButton("👁️ View Thumbnail", callback_data="view_thumb")],
         [InlineKeyboardButton("🏷️ Release Tag", callback_data="set_release_tag")],
         [InlineKeyboardButton(f"📁 Format: {current_format}", callback_data="toggle_video_format")],
@@ -1171,6 +1211,18 @@ async def callback_handler(client: Client, callback_query: CallbackQuery):
         await callback_query.answer("Default tag restored!")
         return
 
+    if data == "toggle_upload_destination":
+        order = ["telegram", "gdrive", "gofile"]
+        current = get_user_upload_destination(user_id)
+        USER_UPLOAD_DESTINATIONS[user_id] = order[(order.index(current) + 1) % len(order)]
+        save_upload_destinations()
+        await callback_query.message.edit_reply_markup(
+            reply_markup=build_user_settings_keyboard(user_id)
+        )
+        label = {"telegram": "Telegram", "gdrive": "Google Drive", "gofile": "Gofile"}[USER_UPLOAD_DESTINATIONS[user_id]]
+        await callback_query.answer(f"Deliver to: {label}")
+        return
+
     if data == "toggle_video_format":
         current_format = get_user_video_format(user_id)
         new_format = "mp4" if current_format == "mkv" else "mkv"
@@ -1296,6 +1348,18 @@ async def callback_handler(client: Client, callback_query: CallbackQuery):
                     await log_download_error(client, user_id, callback_query.from_user.first_name, url, "Instagram returned no photos", "Instagram Photo Download")
                     return
 
+                destination = get_download_destination(user_id)
+                if destination in {"gdrive", "gofile"}:
+                    for image_path in images:
+                        if destination == "gdrive":
+                            await GoogleDriveUploader.upload_and_reply(status, image_path, log_channel_id=LOG_CHANNEL_ID, source_url=url)
+                        else:
+                            await GoFileUploader.upload_and_reply(status, image_path, log_channel_id=LOG_CHANNEL_ID)
+                    await status.edit_text(f"✅ Instagram photos uploaded to {destination.title()}!")
+                    if images:
+                        await log_download_completed(client, user_id, callback_query.from_user.first_name, url, images[0], "Photo / Image")
+                    return
+
                 await status.edit_text(
                     f"✅ Found {len(images)} photo(s)!\n"
                     "📤 Sending to Telegram..."
@@ -1407,8 +1471,10 @@ async def leech_command_handler(client: Client, message: Message):
 
     text = message.text.strip()
     command_parts = text.split(maxsplit=1)
-    upload_to_gofile = bool(re.search(r"(?:^|\s)-go(?:\s|$)", text, flags=re.IGNORECASE))
-    upload_to_gdrive = has_google_drive_flag(text)
+    flag_destination, cleaned_text = parse_upload_destination_flags(text)
+    USER_DOWNLOAD_DESTINATIONS[user_id] = flag_destination
+    upload_to_gofile = flag_destination == "gofile"
+    upload_to_gdrive = flag_destination == "gdrive"
     
     if len(command_parts) < 2:
         await message.reply_text(
@@ -1418,9 +1484,7 @@ async def leech_command_handler(client: Client, message: Message):
         return
 
     query_content = command_parts[1]
-    # -go is an upload destination flag, not part of the source URL/options.
-    query_content = re.sub(r"(?:^|\s)-go(?=\s|$)", " ", query_content, flags=re.IGNORECASE).strip()
-    query_content = remove_google_drive_flag(query_content)
+    _, query_content = parse_upload_destination_flags(query_content)
 
     custom_name = None
     custom_thumb = None
@@ -1489,6 +1553,10 @@ async def leech_command_handler(client: Client, message: Message):
 
 
 async def process_telegram_link(client, status_msg, user_id, user_name, link, custom_name, custom_thumb_source, upload_to_gofile=False, upload_to_gdrive=False):
+    if not upload_to_gofile and not upload_to_gdrive:
+        destination = get_download_destination(user_id)
+        upload_to_gofile = destination == "gofile"
+        upload_to_gdrive = destination == "gdrive"
     ACTIVE_TASKS[user_id] = ACTIVE_TASKS.get(user_id, 0) + 1
     downloaded_file = None
     auto_thumb_path = None
@@ -1886,7 +1954,14 @@ async def process_cloud_link(client, message, user_id, user_name, service, url):
             video_extensions = {".mp4", ".mkv", ".mov", ".avi", ".webm", ".m4v"}
             image_extensions = {".jpg", ".jpeg", ".png", ".webp"}
 
-            if extension in video_extensions and USER_FILE_MODES.get(user_id, "video") != "document":
+            destination = get_download_destination(user_id)
+            if destination == "gdrive":
+                await GoogleDriveUploader.upload_and_reply(status_msg, file_path, log_channel_id=LOG_CHANNEL_ID, source_url=url)
+                sent_msg = None
+            elif destination == "gofile":
+                await GoFileUploader.upload_and_reply(status_msg, file_path, log_channel_id=LOG_CHANNEL_ID)
+                sent_msg = None
+            elif extension in video_extensions and USER_FILE_MODES.get(user_id, "video") != "document":
                 duration, width, height = (0, 0, 0)
                 thumb = None
                 try:
@@ -1969,7 +2044,9 @@ async def auto_media_link(client: Client, message: Message):
         )
         return
 
-    url = message.text.strip()
+    flag_destination, cleaned_url_text = parse_upload_destination_flags(message.text.strip())
+    USER_DOWNLOAD_DESTINATIONS[user_id] = flag_destination
+    url = cleaned_url_text
 
     if "t.me/" in url or "telegram.me/" in url:
         return
@@ -2118,15 +2195,25 @@ async def ytdl_command_handler(client: Client, message: Message):
         await message.reply_text("❌ Please provide a link!\nExample: `/ytdl https://youtu.be/xxxx`")
         return
 
-    url = message.command[1]
+    flag_destination, cleaned_command = parse_upload_destination_flags(message.text)
+    url_match = re.search(r"https?://[^\s]+", cleaned_command)
+    if not url_match:
+        await message.reply_text("❌ Please provide a valid link!")
+        return
+    url = url_match.group(0)
     USER_YTDL_LINKS[user_id] = url
 
-    fake_msg = await message.reply_text(url)
-    await auto_media_link(client, fake_msg)
-    try:
-        await fake_msg.delete()
-    except:
-        pass
+    proxy_message = SimpleNamespace(
+        from_user=message.from_user,
+        text=url,
+        chat=message.chat,
+        id=message.id,
+        reply_to_message_id=message.id,
+        reply_text=message.reply_text,
+        reply_photo=message.reply_photo,
+    )
+    await auto_media_link(client, proxy_message)
+    USER_DOWNLOAD_DESTINATIONS[user_id] = flag_destination
 
 
 async def process_download(client, status_msg, user_id, user_name, url, custom_name, custom_thumb_source, quality, upload_to_gofile=False, upload_to_gdrive=False):
