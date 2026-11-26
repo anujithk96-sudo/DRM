@@ -17,7 +17,7 @@ from datetime import datetime, timedelta
 from urllib.parse import urlparse
 from pyrogram import Client, filters, idle, StopPropagation
 from pyrogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery, ReplyKeyboardMarkup, KeyboardButton, ReplyKeyboardRemove, InputMediaPhoto
-from pyrogram.errors import UserNotParticipant
+from pyrogram.errors import UserNotParticipant, FloodWait, UserIsBlocked, InputUserDeactivated, PeerIdInvalid
 import yt_dlp
 from aiohttp import web
 
@@ -40,6 +40,7 @@ from leech import (
     has_google_drive_flag, remove_google_drive_flag,
     get_delivery_destination_from_text, remove_delivery_destination_flags,
 )
+from database.users_chats_db import db
 
 # Logging Setup
 logging.basicConfig(level=logging.INFO)
@@ -397,14 +398,6 @@ CANCEL_REQUESTS = set()
 PREMIUM_USERS = {}
 BANNED_USERS = set()
 REDEEM_CODE = {}
-
-class DummyDB:
-    async def get_user(self, user_id):
-        return {}
-    async def update_user(self, user_data):
-        pass
-
-db = DummyDB()
 
 class TempHolder:
     def __init__(self):
@@ -793,7 +786,7 @@ async def unban_command_handler(client: Client, message: Message):
 
 @app.on_message(filters.command("broadcast") & (filters.private | filters.chat(ALLOWED_GROUP_ID)))
 async def broadcast_command_handler(client: Client, message: Message):
-    if message.from_user.id != ADMIN_ID:
+    if message.from_user.id not in ADMINS:
         await message.reply_text("❌ You are not authorized to use this command!")
         return
 
@@ -811,8 +804,60 @@ async def broadcast_command_handler(client: Client, message: Message):
             await status_msg.edit_text(f"❌ Failed to send message to user <code>{target_user_id}</code>!\nError: `{str(e)}`")
         return
 
-    status_msg = await message.reply_text("📢 Broadcast started...")
-    await status_msg.edit_text("✅ Broadcast completed successfully!")
+    users = await db.get_all_users()
+    total_users = await db.total_users_count()
+    status_msg = await message.reply_text(f"📢 Broadcast started...\n👥 Total Users: <code>{total_users}</code>")
+
+    success = 0
+    failed = 0
+    blocked = 0
+    deleted = 0
+    processed = 0
+
+    async for user in users:
+        uid = user.get("id")
+        if not uid:
+            continue
+        processed += 1
+        try:
+            await message.reply_to_message.copy(chat_id=int(uid))
+            success += 1
+        except FloodWait as e:
+            await asyncio.sleep(e.value + 1)
+            try:
+                await message.reply_to_message.copy(chat_id=int(uid))
+                success += 1
+            except Exception:
+                failed += 1
+        except UserIsBlocked:
+            blocked += 1
+            failed += 1
+        except InputUserDeactivated:
+            deleted += 1
+            failed += 1
+        except PeerIdInvalid:
+            failed += 1
+        except Exception:
+            failed += 1
+
+        if processed % 25 == 0:
+            try:
+                await status_msg.edit_text(
+                    f"📢 Broadcasting...\n"
+                    f"📊 Progress: <code>{processed}</code> / <code>{total_users}</code>\n"
+                    f"✅ Sent: <code>{success}</code> | ❌ Failed: <code>{failed}</code>"
+                )
+            except Exception:
+                pass
+
+        await asyncio.sleep(0.05)
+
+    await status_msg.edit_text(
+        f"✅ <b>Broadcast Completed!</b>\n\n"
+        f"👥 Total Users: <code>{total_users}</code>\n"
+        f"✅ Successfully Sent: <code>{success}</code>\n"
+        f"❌ Failed: <code>{failed}</code> (🚫 Blocked: <code>{blocked}</code>, 🗑️ Deleted: <code>{deleted}</code>)"
+    )
 
 @app.on_message(filters.command("add_redeem") & filters.user(ADMINS))
 async def add_redeem_code(client, message):
@@ -1080,6 +1125,12 @@ async def start_handler(client: Client, message: Message):
         return
 
     user_name = user.first_name if user else "Unknown"
+    if user_id:
+        try:
+            await db.add_user(user_id, user_name)
+        except Exception as db_err:
+            logging.error("Failed to save user %s to database: %s", user_id, db_err)
+
     welcome_text = (
         f"🌟 **Welcome to Advanced Bot, {user_name}! I am one and only ALLU OTT Downloader Bot 🚀**\n\n"
         f"I can help you to download content from **OTT Platforms**.\n\n"
@@ -2805,7 +2856,7 @@ async def process_renamed_file(client, status_msg, user_id, user_name, original_
             current_time = time.time()
             if current_time - last_upload_update > 3 or current == total:
                 last_upload_update = current_time
-                elapsed_time = time.time() - start_time
+                elapsed_time = current_time - start_time
                 percentage = (current / total) * 100 if total > 0 else 0
                 bar = get_progress_bar(percentage)
                 speed = current / elapsed_time if elapsed_time > 0 else 0
@@ -2893,4 +2944,3 @@ async def main():
 
 if __name__ == "__main__":
     app.run(main())
-
