@@ -384,6 +384,66 @@ def get_progress_hook(client, message, user_id, title="Downloading"):
     return progress_hook
 
 
+def get_upload_progress_hook(client, message, user_id, title="Uploading to Telegram"):
+    last_update_time = 0
+    start_time = time.time()
+
+    def progress_callback(current, total):
+        nonlocal last_update_time
+        if user_id in CANCEL_REQUESTS:
+            raise Exception("Task cancelled by user.")
+        current_time = time.time()
+        is_done = bool(total and total > 0 and current >= total)
+        if is_done or (current_time - last_update_time >= 2.5):
+            pct = (current / total * 100.0) if total and total > 0 else 0.0
+            pct = max(0.0, min(100.0, pct))
+            percentage_str = f"{pct:.1f}%"
+            bar = get_progress_bar(percentage_str)
+
+            elapsed = max(current_time - start_time, 0.001)
+            speed_bps = current / elapsed
+            if speed_bps >= 1024 * 1024:
+                speed_str = f"{speed_bps / (1024 * 1024):.2f} MB/s"
+            elif speed_bps >= 1024:
+                speed_str = f"{speed_bps / 1024:.1f} KB/s"
+            else:
+                speed_str = f"{speed_bps:.0f} B/s"
+
+            if is_done:
+                eta_str = "00:00"
+            elif speed_bps > 0 and total and total > current:
+                rem_sec = int((total - current) / speed_bps)
+                mins, secs = divmod(rem_sec, 60)
+                hours, mins = divmod(mins, 60)
+                eta_str = f"{hours:02d}:{mins:02d}:{secs:02d}" if hours else f"{mins:02d}:{secs:02d}"
+            else:
+                eta_str = "N/A"
+
+            cancel_keyboard = InlineKeyboardMarkup([
+                [InlineKeyboardButton("✖️ Cancel Task", callback_data=f"cancel_dl_{user_id}")]
+            ])
+            text = (
+                f"📤 <b>{html.escape(title)}...</b>\n\n"
+                f"<code>[{bar}]</code> <b>{html.escape(percentage_str)}</b>\n"
+                f"🚀 <b>Speed:</b> <code>{html.escape(speed_str)}</code>\n"
+                f"⏱️ <b>ETA:</b> <code>{html.escape(eta_str)}</code>"
+            )
+            try:
+                asyncio.run_coroutine_threadsafe(
+                    message.edit_text(
+                        text,
+                        reply_markup=cancel_keyboard,
+                        parse_mode=ParseMode.HTML,
+                    ),
+                    client.loop,
+                )
+            except Exception:
+                pass
+            last_update_time = current_time
+
+    return progress_callback
+
+
 def _resolve_downloaded_file(ydl, info, outtmpl_path):
     requested = info.get("requested_downloads") or []
     if requested:
@@ -944,6 +1004,7 @@ def register_jiohotstar_handlers(
                     title=os.path.basename(filename),
                     caption=f"🎵 <b>{html.escape(os.path.basename(filename))}</b>\n🎧 Format: <b>MP3</b>",
                     parse_mode=ParseMode.HTML,
+                    progress=get_upload_progress_hook(client, status_msg, user_id, "Uploading MP3 to Telegram"),
                 )
                 # Store every successfully uploaded JioHotstar media item in the database channel.
                 try:
@@ -1183,6 +1244,7 @@ def register_jiohotstar_handlers(
                         f"&gt; <b>@Allu_Otts</b>"
                     ),
                     parse_mode=ParseMode.HTML,
+                    progress=get_upload_progress_hook(client, status_msg, user_id, "Uploading Video to Telegram"),
                 )
                 try:
                     if sent_msg and database_channel_id:
@@ -1420,6 +1482,7 @@ def register_jiohotstar_handlers(
                     thumb=thumb_path,
                     caption=caption,
                     parse_mode=ParseMode.HTML,
+                    progress=get_upload_progress_hook(client, status_msg, user_id, "Uploading Video to Telegram"),
                 )
                 try:
                     if database_channel_id:
