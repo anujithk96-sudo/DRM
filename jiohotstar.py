@@ -64,6 +64,92 @@ def sanitize_filename(name_str: str) -> str:
     return cleaned[:120] or "OTT_Video"
 
 
+def _slug_to_dotted_title(slug: str) -> str:
+    if not slug:
+        return ""
+    words = [w for w in re.split(r"[-_\s]+", slug.strip()) if w and not w.isdigit()]
+    return ".".join(w.capitalize() for w in words)
+
+
+def _format_season_episode_tag(season_num, episode_num) -> str:
+    parts = []
+    if season_num is not None and str(season_num).strip() != "":
+        try:
+            s_val = int(re.findall(r"\d+", str(season_num))[0])
+            parts.append(f"S{s_val:02d}")
+        except (ValueError, IndexError):
+            pass
+
+    if episode_num is not None and str(episode_num).strip() != "":
+        try:
+            e_val = int(re.findall(r"\d+", str(episode_num))[0])
+            parts.append(f"E{e_val:02d}" if e_val < 100 else f"E{e_val}")
+        except (ValueError, IndexError):
+            pass
+
+    return "".join(parts)
+
+
+def extract_show_and_episode_from_url(url: str) -> dict:
+    """
+    Hotstar URL-ൽ നിന്ന് ഷോയുടെ പേരും എപ്പിസോഡ് പേരും കണ്ടെത്തുന്നു.
+    ഉദാ: /shows/<show-slug>/<show-id>/<episode-slug>/<episode-id>/watch
+    """
+    try:
+        parsed = urlparse(url)
+        segments = [seg for seg in (parsed.path or "").split("/") if seg]
+        show_slug = ""
+        episode_slug = ""
+
+        if "shows" in segments:
+            idx = segments.index("shows")
+            if idx + 1 < len(segments) and not re.fullmatch(r"[\d\-]+", segments[idx + 1]):
+                show_slug = segments[idx + 1]
+            if (
+                idx + 3 < len(segments)
+                and segments[idx + 3].lower() != "watch"
+                and not re.fullmatch(r"[\d\-]+", segments[idx + 3])
+            ):
+                episode_slug = segments[idx + 3]
+
+        return {
+            "show_name": _slug_to_dotted_title(show_slug),
+            "episode_name": _slug_to_dotted_title(episode_slug),
+        }
+    except Exception:
+        return {"show_name": "", "episode_name": ""}
+
+
+def parse_season_episode_from_text(text: str) -> tuple:
+    """
+    S, S0, S01, S1, Season 1 തുടങ്ങിയ സീസൺ രൂപങ്ങളും
+    E, Episode, Episode 10, E108 തുടങ്ങിയ എപ്പിസോഡ് രൂപങ്ങളും തിരിച്ചറിയുന്നു.
+    """
+    raw = text or ""
+    season_num = None
+    episode_num = None
+
+    s_match = re.search(
+        r"(?<![A-Za-z0-9_])(?:season|s)\s*0*(\d+)?(?![A-Za-z0-9_])",
+        raw,
+        flags=re.IGNORECASE,
+    )
+    if s_match:
+        raw_s = s_match.group(1)
+        season_num = 1 if (raw_s is None or raw_s == "" or int(raw_s) == 0) else int(raw_s)
+
+    e_match = re.search(
+        r"(?<![A-Za-z0-9_])(?:episode|ep|e)\s*0*(\d+)?(?![A-Za-z0-9_])",
+        raw,
+        flags=re.IGNORECASE,
+    )
+    if e_match:
+        raw_e = e_match.group(1)
+        episode_num = 1 if (raw_e is None or raw_e == "" or int(raw_e) == 0) else int(raw_e)
+
+    return season_num, episode_num
+
+
 def fetch_title_from_webpage(url: str):
     try:
         headers = {
@@ -100,45 +186,62 @@ def fetch_title_from_webpage(url: str):
 
 
 def extract_serial_name_from_url(url: str) -> str:
-    try:
-        path = urlparse(url).path or ""
-        parts = [p for p in path.split("/") if p]
-        for idx, part in enumerate(parts):
-            if part.lower() in ("shows", "tv-shows", "series", "details") and idx + 1 < len(parts):
-                candidate = parts[idx + 1]
-                if not re.fullmatch(r"[\d\-]+", candidate):
-                    words = [
-                        w.capitalize()
-                        for w in re.split(r"[-_]+", candidate)
-                        if w and not w.isdigit()
-                    ]
-                    if words:
-                        return " ".join(words)
-    except Exception:
-        pass
+    url_parts = extract_show_and_episode_from_url(url)
+    if url_parts["show_name"]:
+        return url_parts["show_name"].replace(".", " ")
     return "OTT_Video"
 
 
-def build_hotstar_output_name(original_filename, custom_name, quality, audio_tag, info=None, url="", web_title=None):
+def build_hotstar_output_name(
+    original_filename,
+    custom_name,
+    quality,
+    audio_tag,
+    info=None,
+    url="",
+    web_title=None,
+    season_num=None,
+    episode_num=None,
+):
     directory = os.path.dirname(original_filename) or "downloads"
     extension = os.path.splitext(original_filename)[1] or ".mp4"
     info = info or {}
+
+    url_parts = extract_show_and_episode_from_url(url)
+    s_num = season_num if season_num is not None else info.get("season_number")
+    e_num = episode_num if episode_num is not None else info.get("episode_number")
+    se_tag = _format_season_episode_tag(s_num, e_num)
 
     if custom_name:
         base = os.path.basename(custom_name.strip())
         if os.path.splitext(base)[1].lower() in {".mp4", ".mkv", ".webm", ".mov", ".mp3", ".m4a"}:
             base = os.path.splitext(base)[0]
-        base = sanitize_filename(base)
+        base = sanitize_filename(base).replace(" ", ".")
+        if se_tag and se_tag.lower() not in base.lower():
+            base = f"{base}.{se_tag}"
     else:
-        raw_title = (
-            info.get("series")
-            or info.get("show")
-            or info.get("title")
-            or web_title
-            or os.path.splitext(os.path.basename(original_filename))[0]
-            or extract_serial_name_from_url(url)
-        )
-        base = sanitize_filename(raw_title)
+        show_dotted = url_parts["show_name"]
+        ep_dotted = url_parts["episode_name"]
+
+        if show_dotted:
+            chunks = [show_dotted]
+            if se_tag:
+                chunks.append(se_tag)
+            if ep_dotted and ep_dotted.lower() != show_dotted.lower():
+                chunks.append(ep_dotted)
+            base = sanitize_filename(".".join(chunks)).replace(" ", ".")
+        else:
+            raw_title = (
+                info.get("series")
+                or info.get("show")
+                or info.get("title")
+                or web_title
+                or os.path.splitext(os.path.basename(original_filename))[0]
+                or "OTT_Video"
+            )
+            base = sanitize_filename(raw_title).replace(" ", ".")
+            if se_tag and se_tag.lower() not in base.lower():
+                base = f"{base}.{se_tag}"
 
     if not base:
         base = "OTT_Video"
@@ -149,6 +252,7 @@ def build_hotstar_output_name(original_filename, custom_name, quality, audio_tag
         final_base = base
     else:
         final_base = base + suffix
+    final_base = re.sub(r"\.{2,}", ".", final_base).strip(".")
     return os.path.join(directory, final_base + extension)
 
 
@@ -310,7 +414,7 @@ def parse_jio_delivery_flags(text: str, default_destination: str = "telegram"):
         destination = default_destination if default_destination in {"telegram", "gdrive", "gofile"} else "telegram"
     cleaned = re.sub(r"(?:^|\s)-go(?=\s|$)", " ", raw, flags=re.IGNORECASE)
     cleaned = re.sub(r"(?:^|\s)-gd(?=\s|$)", " ", cleaned, flags=re.IGNORECASE)
-    return cleaned.strip(), destination
+    return re.sub(r"\s+", " ", cleaned).strip(), destination
 
 
 def register_jiohotstar_handlers(
@@ -489,11 +593,21 @@ def register_jiohotstar_handlers(
                 )
                 return
 
-            name_match = re.search(r"(?:^|\s)-n(?:\s+|=)(.+?)\s*$", cleaned_text, flags=re.IGNORECASE)
+            name_match = re.search(
+                r"(?:^|\s)-n(?:\s+|=)(.+?)(?=\s+(?:(?:season|s)\b|(?:episode|ep|e)\b)|$)",
+                cleaned_text,
+                flags=re.IGNORECASE,
+            )
             url = url_match.group(0).rstrip(".,)") if url_match else cleaned_text.strip()
             custom_name = name_match.group(1).strip() if name_match else None
             if custom_name:
                 custom_name = re.sub(r"\s+", " ", custom_name).strip()
+
+            # എപ്പിസോഡ് / സീസൺ നമ്പറിനൊപ്പം സ്പേസ് ഇട്ട് വരുന്ന ഭാഗങ്ങളിൽ നിന്നും കൃത്യമായി എടുക്കുന്നു
+            remainder_for_se = cleaned_text.replace(url, "", 1)
+            if name_match:
+                remainder_for_se = remainder_for_se.replace(name_match.group(0), " ", 1)
+            season_num, episode_num = parse_season_episode_from_text(remainder_for_se)
 
             status_msg = await message.reply_text(
                 "⏳ Fetching video info, thumbnail & auto-detecting audio languages..."
@@ -519,9 +633,11 @@ def register_jiohotstar_handlers(
 
                 info = await asyncio.to_thread(extract_info_fast)
                 web_title = await asyncio.to_thread(fetch_title_from_webpage, url)
+                url_parts = extract_show_and_episode_from_url(url)
                 title = (
                     info.get("series")
                     or info.get("show")
+                    or (url_parts["show_name"].replace(".", " ") if url_parts["show_name"] else None)
                     or info.get("title")
                     or web_title
                     or "OTT Video"
@@ -558,6 +674,8 @@ def register_jiohotstar_handlers(
                 USER_URLS[user_id] = {
                     "url": url,
                     "custom_name": custom_name,
+                    "season_num": season_num,
+                    "episode_num": episode_num,
                     "languages": detected_langs,
                     "selected_langs": [],
                     "destination": destination,
@@ -748,6 +866,8 @@ def register_jiohotstar_handlers(
         reserve_task(user_id)
         url = user_data["url"]
         custom_name = user_data.get("custom_name")
+        season_num = user_data.get("season_num")
+        episode_num = user_data.get("episode_num")
         info_meta = user_data.get("info") or {}
         web_title = user_data.get("web_title")
         status_msg = await callback_query.message.reply_text("⏳ Preparing MP3 audio download...")
@@ -797,6 +917,8 @@ def register_jiohotstar_handlers(
                 info=dl_info or info_meta,
                 url=url,
                 web_title=web_title,
+                season_num=season_num,
+                episode_num=episode_num,
             )
             if os.path.abspath(raw_mp3_path) != os.path.abspath(final_mp3_path):
                 if os.path.exists(final_mp3_path):
@@ -907,6 +1029,8 @@ def register_jiohotstar_handlers(
 
         url = user_data["url"]
         custom_name = user_data["custom_name"]
+        season_num = user_data.get("season_num")
+        episode_num = user_data.get("episode_num")
         info_meta = user_data.get("info") or {}
         web_title = user_data.get("web_title")
 
@@ -980,6 +1104,8 @@ def register_jiohotstar_handlers(
                     info=dl_info or info_meta,
                     url=url,
                     web_title=web_title,
+                    season_num=season_num,
+                    episode_num=episode_num,
                 )
                 if os.path.abspath(filename) != os.path.abspath(new_filename):
                     if os.path.exists(new_filename):
@@ -1157,6 +1283,8 @@ def register_jiohotstar_handlers(
 
         url = user_data["url"]
         custom_name = user_data["custom_name"]
+        season_num = user_data.get("season_num")
+        episode_num = user_data.get("episode_num")
         info_meta = user_data.get("info") or {}
         web_title = user_data.get("web_title")
 
@@ -1232,6 +1360,8 @@ def register_jiohotstar_handlers(
                     info=dl_info or info_meta,
                     url=url,
                     web_title=web_title,
+                    season_num=season_num,
+                    episode_num=episode_num,
                 )
                 if os.path.abspath(filename) != os.path.abspath(new_filename):
                     if os.path.exists(new_filename):
