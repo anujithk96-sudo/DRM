@@ -2,6 +2,7 @@ import os
 import time
 import logging
 import asyncio
+import threading
 import aiohttp
 import subprocess
 import random
@@ -387,6 +388,8 @@ def build_user_settings_keyboard(user_id):
     ])
 
 USER_YTDL_LINKS = {}
+USER_YTDL_NAMES = {}
+USER_YTDL_THUMBS = {}
 USER_FILE_MODES = {}
 USER_STATES = {}
 RENAME_DATA = {}
@@ -394,6 +397,71 @@ RENAME_DATA = {}
 ACTIVE_TASKS = {}
 USER_TASK_LIMIT = 5
 CANCEL_REQUESTS = set()
+CANCEL_EVENTS = {}
+
+def request_task_cancel(user_id):
+    """Signal cancellation to async callbacks and worker-thread download hooks."""
+    CANCEL_REQUESTS.add(user_id)
+    event = CANCEL_EVENTS.get(user_id)
+    if event is not None:
+        event.set()
+
+def task_cancelled(user_id):
+    event = CANCEL_EVENTS.get(user_id)
+    return user_id in CANCEL_REQUESTS or (event is not None and event.is_set())
+
+def raise_if_task_cancelled(user_id):
+    if task_cancelled(user_id):
+        raise RuntimeError("Task cancelled by user/admin.")
+
+def register_task(user_id):
+    previous = ACTIVE_TASKS.get(user_id, 0)
+    ACTIVE_TASKS[user_id] = previous + 1
+    if previous == 0 or user_id not in CANCEL_EVENTS or CANCEL_EVENTS[user_id].is_set():
+        CANCEL_EVENTS[user_id] = threading.Event()
+    return CANCEL_EVENTS[user_id]
+
+def finish_task(user_id):
+    if user_id in ACTIVE_TASKS:
+        ACTIVE_TASKS[user_id] -= 1
+        if ACTIVE_TASKS[user_id] <= 0:
+            del ACTIVE_TASKS[user_id]
+            CANCEL_EVENTS.pop(user_id, None)
+            CANCEL_REQUESTS.discard(user_id)
+
+def parse_download_options(text):
+    """Extract -n and -t options without leaving them in the source URL text."""
+    source = (text or "").strip()
+    options = {}
+    for flag, key in (("-n", "name"), ("-t", "thumb")):
+        pattern = rf'(?<!\S){re.escape(flag)}(?:\s+|=)(?:"([^"]+)"|\'([^\']+)\'|(.+?))(?=\s+-[A-Za-z]+(?:\s|=)|$)'
+        match = re.search(pattern, source, flags=re.IGNORECASE)
+        if match:
+            options[key] = next((part for part in match.groups() if part is not None), "").strip()
+            source = source[:match.start()] + " " + source[match.end():]
+    return re.sub(r'\s+', ' ', source).strip(), options.get("name"), options.get("thumb")
+
+def apply_custom_filename(file_path, custom_name, index=1, total=1):
+    if not custom_name or not file_path or not os.path.isfile(file_path):
+        return file_path
+    requested = os.path.basename(str(custom_name).strip())
+    requested = re.sub(r'[\x00-\x1f<>:"/\\|?*]', "_", requested).strip(" .")
+    if not requested:
+        return file_path
+    old_ext = os.path.splitext(file_path)[1]
+    root, requested_ext = os.path.splitext(requested)
+    if requested_ext:
+        filename = requested if total == 1 else f"{root}_{index}{requested_ext}"
+    else:
+        filename = (requested if total == 1 else f"{requested}_{index}") + old_ext
+    target = os.path.join(os.path.dirname(file_path), filename)
+    if os.path.abspath(target) == os.path.abspath(file_path):
+        return file_path
+    if os.path.exists(target):
+        base, ext = os.path.splitext(target)
+        target = f"{base}_{int(time.time())}{ext}"
+    os.replace(file_path, target)
+    return target
 
 PREMIUM_USERS = {}
 BANNED_USERS = set()
@@ -1322,8 +1390,8 @@ async def callback_handler(client: Client, callback_query: CallbackQuery):
         parts = data.split("_")
         task_user_id = int(parts[2])
         if user_id == task_user_id or user_id == ADMIN_ID:
-            CANCEL_REQUESTS.add(task_user_id)
-            await callback_query.answer("⚠️ Task Cancel requested... Please wait.", show_alert=True)
+            request_task_cancel(task_user_id)
+            await callback_query.answer("⚠️ Cancel signal sent. Stopping download/upload...", show_alert=True)
         else:
             await callback_query.answer("❌ You are not authorized to cancel this task!", show_alert=True)
 
@@ -1392,6 +1460,13 @@ async def callback_handler(client: Client, callback_query: CallbackQuery):
                     )
                     await log_download_error(client, user_id, callback_query.from_user.first_name, url, "Instagram returned no photos", "Instagram Photo Download")
                     return
+
+                photo_name = USER_YTDL_NAMES.get(user_id)
+                if photo_name:
+                    images = [
+                        apply_custom_filename(path, photo_name, idx, len(images))
+                        for idx, path in enumerate(images, start=1)
+                    ]
 
                 await status.edit_text(
                     f"✅ Found {len(images)} photo(s)!\n"
@@ -1503,7 +1578,7 @@ async def callback_handler(client: Client, callback_query: CallbackQuery):
         upload_to_gofile, upload_to_gdrive = destination_upload_flags(destination)
         await process_download(
             client, status_msg, user_id, callback_query.from_user.first_name,
-            url, None, None, format_code,
+            url, USER_YTDL_NAMES.get(user_id), USER_YTDL_THUMBS.get(user_id), format_code,
             upload_to_gofile=upload_to_gofile, upload_to_gdrive=upload_to_gdrive,
         )
 
@@ -1546,28 +1621,8 @@ async def leech_command_handler(client: Client, message: Message):
         )
         return
 
-    query_content = command_parts[1]
-    # -go is an upload destination flag, not part of the source URL/options.
-    query_content = remove_delivery_flags(query_content)
-
-    custom_name = None
-    custom_thumb = None
-
-    if "-n " in query_content:
-        parts = query_content.split("-n ")
-        query_content = parts[0].strip()
-        custom_name = parts[1].split("-t ")[0].strip() if "-t " in parts[1] else parts[1].strip()
-
-    if "-t " in query_content:
-        parts = query_content.split("-t ")
-        query_content = parts[0].strip()
-        custom_thumb = parts[1].split("-n ")[0].strip() if "-n " in parts[1] else parts[1].strip()
-    elif "-t " in message.text:
-        try:
-            parts = message.text.split("-t ")
-            custom_thumb = parts[1].split("-n ")[0].strip()
-        except:
-            pass
+    query_content = remove_delivery_flags(command_parts[1])
+    query_content, custom_name, custom_thumb = parse_download_options(query_content)
 
     # Record submitted links in the configured log channel.
     try:
@@ -1601,6 +1656,7 @@ async def leech_command_handler(client: Client, message: Message):
         await process_cloud_link(
             client, message, user_id, message.from_user.first_name, cloud_service, cloud_url,
             upload_to_gofile=upload_to_gofile, upload_to_gdrive=upload_to_gdrive,
+            custom_name=custom_name,
         )
         return
 
@@ -1625,7 +1681,7 @@ async def leech_command_handler(client: Client, message: Message):
 
 
 async def process_telegram_link(client, status_msg, user_id, user_name, link, custom_name, custom_thumb_source, upload_to_gofile=False, upload_to_gdrive=False):
-    ACTIVE_TASKS[user_id] = ACTIVE_TASKS.get(user_id, 0) + 1
+    register_task(user_id)
     downloaded_file = None
     auto_thumb_path = None
     custom_thumb_path = None
@@ -1653,8 +1709,7 @@ async def process_telegram_link(client, status_msg, user_id, user_name, link, cu
 
         def progress_callback(current, total):
             nonlocal last_update_time
-            if user_id in CANCEL_REQUESTS:
-                raise Exception("Task cancelled by user/admin.")
+            raise_if_task_cancelled(user_id)
 
             current_time = time.time()
             if current_time - last_update_time > 3 or current == total:
@@ -1683,8 +1738,7 @@ async def process_telegram_link(client, status_msg, user_id, user_name, link, cu
             progress=progress_callback
         )
 
-        if user_id in CANCEL_REQUESTS:
-            raise Exception("Task cancelled by user/admin.")
+        raise_if_task_cancelled(user_id)
 
         if not downloaded_file or not os.path.exists(downloaded_file):
             raise Exception("Failed to download file from Telegram.")
@@ -1693,13 +1747,8 @@ async def process_telegram_link(client, status_msg, user_id, user_name, link, cu
         ext = os.path.splitext(original_name)[1]
 
         if custom_name:
-            file_title = custom_name if custom_name.endswith(ext) else custom_name + ext
-            new_file_path = os.path.join("downloads", file_title)
-            if downloaded_file != new_file_path:
-                if os.path.exists(new_file_path):
-                    os.remove(new_file_path)
-                os.rename(downloaded_file, new_file_path)
-                downloaded_file = new_file_path
+            downloaded_file = apply_custom_filename(downloaded_file, custom_name)
+            file_title = os.path.basename(downloaded_file)
         else:
             file_title = original_name
 
@@ -1712,8 +1761,7 @@ async def process_telegram_link(client, status_msg, user_id, user_name, link, cu
 
         def upload_progress(current, total):
             nonlocal last_upload_update
-            if user_id in CANCEL_REQUESTS:
-                return
+            raise_if_task_cancelled(user_id)
 
             current_time = time.time()
             if current_time - last_upload_update > 3 or current == total:
@@ -1767,9 +1815,9 @@ async def process_telegram_link(client, status_msg, user_id, user_name, link, cu
                 valid_thumb = auto_thumb_path
 
         if upload_to_gdrive:
-            if user_id in CANCEL_REQUESTS:
-                raise Exception("Task cancelled by user/admin.")
+            raise_if_task_cancelled(user_id)
             await GoogleDriveUploader.upload_and_reply(status_msg, downloaded_file, log_channel_id=CLOUD_DB_CHANNEL_ID, source_url=link)
+            raise_if_task_cancelled(user_id)
             await log_download_completed(client, user_id, user_name, link, downloaded_file, quality_str)
             if downloaded_file and os.path.exists(downloaded_file):
                 os.remove(downloaded_file)
@@ -1780,14 +1828,15 @@ async def process_telegram_link(client, status_msg, user_id, user_name, link, cu
             return
 
         if upload_to_gofile:
-            if user_id in CANCEL_REQUESTS:
-                raise Exception("Task cancelled by user/admin.")
+            raise_if_task_cancelled(user_id)
             await status_msg.edit_text(
                 "📤 <b>Uploading Telegram file to Gofile...</b>",
                 reply_markup=cancel_keyboard,
                 parse_mode="html",
             )
+            raise_if_task_cancelled(user_id)
             await GoFileUploader.upload_and_reply(status_msg, downloaded_file, log_channel_id=CLOUD_DB_CHANNEL_ID)
+            raise_if_task_cancelled(user_id)
             await log_download_completed(client, user_id, user_name, link, downloaded_file, quality_str)
             if downloaded_file and os.path.exists(downloaded_file):
                 os.remove(downloaded_file)
@@ -1846,12 +1895,7 @@ async def process_telegram_link(client, status_msg, user_id, user_name, link, cu
         if custom_thumb_path and os.path.exists(custom_thumb_path):
             os.remove(custom_thumb_path)
     finally:
-        if user_id in CANCEL_REQUESTS:
-            CANCEL_REQUESTS.remove(user_id)
-        if user_id in ACTIVE_TASKS:
-            ACTIVE_TASKS[user_id] -= 1
-            if ACTIVE_TASKS[user_id] <= 0:
-                del ACTIVE_TASKS[user_id]
+        finish_task(user_id)
 
 
 # GoFile link handler setup
@@ -1899,9 +1943,7 @@ def _download_gofile_sync(url, folder, cancel_event, progress_callback, file_pro
         raise RuntimeError("GoFile returned no downloadable files.")
     return files
 
-async def process_cloud_link(client, message, user_id, user_name, service, url, upload_to_gofile=False, upload_to_gdrive=False):
-    import threading
-
+async def process_cloud_link(client, message, user_id, user_name, service, url, upload_to_gofile=False, upload_to_gdrive=False, custom_name=None):
     if not is_premium(user_id):
         await message.reply_text(
             "🔒 **You haven't subscribed yet.**\n\n"
@@ -1909,9 +1951,9 @@ async def process_cloud_link(client, message, user_id, user_name, service, url, 
         )
         return
 
-    ACTIVE_TASKS[user_id] = ACTIVE_TASKS.get(user_id, 0) + 1
+    register_task(user_id)
     task_dir = tempfile.mkdtemp(prefix=f"{service}_{user_id}_", dir="downloads" if os.path.isdir("downloads") else None)
-    cancel_event = threading.Event()
+    cancel_event = CANCEL_EVENTS[user_id]
     loop = asyncio.get_running_loop()
     last_progress_update = [0.0]
     downloaded_files = []
@@ -1938,7 +1980,7 @@ async def process_cloud_link(client, message, user_id, user_name, service, url, 
             pass
 
     def gofile_file_progress(file_path, percent, size=None, **kwargs):
-        if user_id in CANCEL_REQUESTS:
+        if task_cancelled(user_id):
             cancel_event.set()
         if percent < 0:
             detail = "Retrying download..."
@@ -1949,7 +1991,7 @@ async def process_cloud_link(client, message, user_id, user_name, service, url, 
         schedule_status(f"📥 **Downloading from GoFile...**\n\n{detail}")
 
     def gofile_progress(percent):
-        if user_id in CANCEL_REQUESTS:
+        if task_cancelled(user_id):
             cancel_event.set()
         schedule_status(f"📥 **Downloading from GoFile...**\n\n📊 **Progress:** `{percent}%`")
 
@@ -1965,12 +2007,12 @@ async def process_cloud_link(client, message, user_id, user_name, service, url, 
         ))
 
         while not worker.done():
-            if user_id in CANCEL_REQUESTS:
+            if task_cancelled(user_id):
                 cancel_event.set()
             await asyncio.sleep(0.25)
 
         downloaded_files = await worker
-        if user_id in CANCEL_REQUESTS or cancel_event.is_set():
+        if task_cancelled(user_id) or cancel_event.is_set():
             raise RuntimeError("Task cancelled by user.")
 
         await status_msg.edit_text(
@@ -1980,9 +2022,8 @@ async def process_cloud_link(client, message, user_id, user_name, service, url, 
 
         sent_count = 0
         for index, file_path in enumerate(downloaded_files, start=1):
-            if user_id in CANCEL_REQUESTS:
-                raise RuntimeError("Task cancelled by user.")
-
+            raise_if_task_cancelled(user_id)
+            file_path = apply_custom_filename(file_path, custom_name, index, len(downloaded_files))
             file_path = convert_video_to_user_format(file_path, user_id)
             file_path = add_release_tag_to_file(file_path, user_id)
             filename = os.path.basename(file_path)
@@ -1997,8 +2038,7 @@ async def process_cloud_link(client, message, user_id, user_name, service, url, 
             upload_last_update = [0.0]
 
             def upload_progress(current, total):
-                if user_id in CANCEL_REQUESTS:
-                    raise RuntimeError("Task cancelled by user.")
+                raise_if_task_cancelled(user_id)
                 now = time.time()
                 if now - upload_last_update[0] >= 3 or current == total:
                     upload_last_update[0] = now
@@ -2082,7 +2122,7 @@ async def process_cloud_link(client, message, user_id, user_name, service, url, 
         )
 
     except Exception as error:
-        if user_id in CANCEL_REQUESTS or cancel_event.is_set() or "cancel" in str(error).lower():
+        if task_cancelled(user_id) or cancel_event.is_set() or "cancel" in str(error).lower():
             await log_download_error(client, user_id, user_name, url, error, f"{service.upper()} Download Cancelled")
             try:
                 await status_msg.edit_text("❌ **Task Cancelled.**")
@@ -2100,11 +2140,7 @@ async def process_cloud_link(client, message, user_id, user_name, service, url, 
     finally:
         cancel_event.set()
         shutil.rmtree(task_dir, ignore_errors=True)
-        CANCEL_REQUESTS.discard(user_id)
-        if user_id in ACTIVE_TASKS:
-            ACTIVE_TASKS[user_id] -= 1
-            if ACTIVE_TASKS[user_id] <= 0:
-                del ACTIVE_TASKS[user_id]
+        finish_task(user_id)
 
 
 @app.on_message(filters.regex(r'https?://[^\s]+|magnet:\?xt=urn:btih:[a-zA-Z0-9]+') & (filters.group | filters.private) & ~filters.command("ytdl"))
@@ -2126,18 +2162,30 @@ async def auto_media_link(client: Client, message: Message):
         command_parts = raw_text.split(maxsplit=1)
         raw_text = command_parts[1] if len(command_parts) > 1 else ""
 
+    cleaned_text, custom_name, custom_thumb = parse_download_options(raw_text)
     destination, explicit_gofile, explicit_gdrive = get_destination_from_flags(raw_text, user_id)
     upload_to_gofile, upload_to_gdrive = destination_upload_flags(destination)
-    cleaned_text = remove_delivery_flags(raw_text)
+    cleaned_text = remove_delivery_flags(cleaned_text)
     url_match = re.search(r"https?://[^\s<>]+|magnet:\?xt=urn:btih:[a-zA-Z0-9]+", cleaned_text)
     if not url_match:
         await message.reply_text("❌ No valid URL found in your command!")
         return
     url = url_match.group(0).rstrip(".,;:!?)\\]}")
     USER_YTDL_LINKS[user_id] = url
+    USER_YTDL_NAMES[user_id] = custom_name
+    USER_YTDL_THUMBS[user_id] = custom_thumb
     USER_YTDL_DESTINATIONS[user_id] = destination
 
     if "t.me/" in url or "telegram.me/" in url:
+        cancel_keyboard = InlineKeyboardMarkup([
+            [InlineKeyboardButton("✖️ Task Cancel", callback_data=f"cancel_dl_{user_id}")]
+        ])
+        status_msg = await message.reply_text("⏳ Processing Telegram link...", quote=True, reply_markup=cancel_keyboard)
+        await process_telegram_link(
+            client, status_msg, user_id, message.from_user.first_name, url,
+            custom_name, custom_thumb, upload_to_gofile=upload_to_gofile,
+            upload_to_gdrive=upload_to_gdrive,
+        )
         return
 
     cloud_service, cloud_url = identify_cloud_link(url)
@@ -2145,6 +2193,7 @@ async def auto_media_link(client: Client, message: Message):
         await process_cloud_link(
             client, message, user_id, message.from_user.first_name, cloud_service, cloud_url,
             upload_to_gofile=upload_to_gofile, upload_to_gdrive=upload_to_gdrive,
+            custom_name=custom_name,
         )
         return
 
@@ -2290,7 +2339,7 @@ async def ytdl_command_handler(client: Client, message: Message):
 
 
 async def process_download(client, status_msg, user_id, user_name, url, custom_name, custom_thumb_source, quality, upload_to_gofile=False, upload_to_gdrive=False):
-    ACTIVE_TASKS[user_id] = ACTIVE_TASKS.get(user_id, 0) + 1
+    register_task(user_id)
     
     file_path = None
     auto_thumb_path = None
@@ -2310,10 +2359,15 @@ async def process_download(client, status_msg, user_id, user_name, url, custom_n
 
         try:
             def fetch_thumbnail_metadata():
+                raise_if_task_cancelled(user_id)
                 with yt_dlp.YoutubeDL({'quiet': True, 'skip_download': True, 'nocheckcertificate': True, 'cookiefile': cookie_file_path}) as ydl_thumb:
                     return ydl_thumb.extract_info(url, download=False)
 
-            info_thumb = await asyncio.to_thread(fetch_thumbnail_metadata)
+            thumb_worker = asyncio.create_task(asyncio.to_thread(fetch_thumbnail_metadata))
+            while not thumb_worker.done():
+                await asyncio.sleep(0.25)
+            info_thumb = await thumb_worker
+            raise_if_task_cancelled(user_id)
             thumbnail_url = info_thumb.get('thumbnail')
             if not thumbnail_url and 'thumbnails' in info_thumb:
                 thumbnails = info_thumb.get('thumbnails', [])
@@ -2326,8 +2380,7 @@ async def process_download(client, status_msg, user_id, user_name, url, custom_n
 
         def download_progress(d):
             nonlocal last_update_time
-            if user_id in CANCEL_REQUESTS:
-                raise Exception("Task cancelled by user/admin.")
+            raise_if_task_cancelled(user_id)
 
             if d['status'] == 'downloading':
                 current_time = time.time()
@@ -2412,10 +2465,17 @@ async def process_download(client, status_msg, user_id, user_name, url, custom_n
             }
 
         def run_ytdlp_download():
+            raise_if_task_cancelled(user_id)
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                return ydl.extract_info(url, download=True)
+                result = ydl.extract_info(url, download=True)
+            raise_if_task_cancelled(user_id)
+            return result
 
-        info_dict = await asyncio.to_thread(run_ytdlp_download)
+        download_worker = asyncio.create_task(asyncio.to_thread(run_ytdlp_download))
+        while not download_worker.done():
+            await asyncio.sleep(0.25)
+        info_dict = await download_worker
+        raise_if_task_cancelled(user_id)
 
         def prepare_download_filename(entry_info):
             with yt_dlp.YoutubeDL(ydl_opts) as filename_ydl:
@@ -2474,32 +2534,17 @@ async def process_download(client, status_msg, user_id, user_name, url, custom_n
             if thumb_url_fallback:
                 yt_thumb_path = download_youtube_thumbnail(thumb_url_fallback, user_id)
 
-        if user_id in CANCEL_REQUESTS:
-            raise Exception("Task cancelled by user/admin.")
+        raise_if_task_cancelled(user_id)
 
         if not downloaded_files:
             raise Exception("No media files found to download!")
 
         if custom_name:
-            requested_name = os.path.basename(str(custom_name).strip())
-            requested_name = re.sub(r'[\x00-\x1f<>:"/\\|?*]', "_", requested_name).strip(" .")
-            if requested_name:
-                renamed_files = []
-                for index, old_path in enumerate(downloaded_files, start=1):
-                    old_ext = os.path.splitext(old_path)[1]
-                    requested_root, requested_ext = os.path.splitext(requested_name)
-                    if requested_ext:
-                        target_name = requested_name if len(downloaded_files) == 1 else f"{requested_root}_{index}{requested_ext}"
-                    else:
-                        target_name = (requested_name if len(downloaded_files) == 1 else f"{requested_name}_{index}") + old_ext
-                    new_path = os.path.join(os.path.dirname(old_path), target_name)
-                    if os.path.abspath(old_path) != os.path.abspath(new_path):
-                        if os.path.exists(new_path):
-                            os.remove(new_path)
-                        os.replace(old_path, new_path)
-                    renamed_files.append(new_path)
-                downloaded_files = renamed_files
-                original_title = os.path.splitext(os.path.basename(downloaded_files[0]))[0]
+            downloaded_files = [
+                apply_custom_filename(path, custom_name, index, len(downloaded_files))
+                for index, path in enumerate(downloaded_files, start=1)
+            ]
+            original_title = os.path.splitext(os.path.basename(downloaded_files[0]))[0]
 
         start_time = time.time()
         last_upload_update = 0
@@ -2540,8 +2585,7 @@ async def process_download(client, status_msg, user_id, user_name, url, custom_n
         if upload_to_gdrive:
             total_files = len(downloaded_files)
             for index, drive_path in enumerate(downloaded_files, start=1):
-                if user_id in CANCEL_REQUESTS:
-                    raise RuntimeError("Task cancelled by user/admin.")
+                raise_if_task_cancelled(user_id)
                 await status_msg.edit_text(
                     f"📤 **Uploading to Google Drive ({index}/{total_files})...**\n\n"
                     f"📁 **File:** `{os.path.basename(drive_path)}`",
@@ -2549,13 +2593,14 @@ async def process_download(client, status_msg, user_id, user_name, url, custom_n
                         [InlineKeyboardButton("✖️ Task Cancel", callback_data=f"cancel_dl_{user_id}")]
                     ])
                 )
+                raise_if_task_cancelled(user_id)
                 await GoogleDriveUploader.upload_and_reply(status_msg, drive_path, log_channel_id=CLOUD_DB_CHANNEL_ID, source_url=url)
+                raise_if_task_cancelled(user_id)
 
         elif upload_to_gofile:
             total_files = len(downloaded_files)
             for index, gofile_path in enumerate(downloaded_files, start=1):
-                if user_id in CANCEL_REQUESTS:
-                    raise RuntimeError("Task cancelled by user/admin.")
+                raise_if_task_cancelled(user_id)
                 await status_msg.edit_text(
                     f"📤 **Uploading to Gofile ({index}/{total_files})...**\n\n"
                     f"📁 **File:** `{os.path.basename(gofile_path)}`",
@@ -2563,7 +2608,9 @@ async def process_download(client, status_msg, user_id, user_name, url, custom_n
                         [InlineKeyboardButton("✖️ Task Cancel", callback_data=f"cancel_dl_{user_id}")]
                     ])
                 )
+                raise_if_task_cancelled(user_id)
                 await GoFileUploader.upload_and_reply(status_msg, gofile_path, log_channel_id=CLOUD_DB_CHANNEL_ID)
+                raise_if_task_cancelled(user_id)
 
         elif quality == 'photo' or file_ext in ['.jpg', '.jpeg', '.png', '.webp']:
             if len(downloaded_files) > 1:
@@ -2594,8 +2641,7 @@ async def process_download(client, status_msg, user_id, user_name, url, custom_n
             
             def upload_progress(current, total):
                 nonlocal last_upload_update
-                if user_id in CANCEL_REQUESTS:
-                    raise RuntimeError("Task cancelled by user/admin.")
+                raise_if_task_cancelled(user_id)
 
                 current_time = time.time()
                 if current_time - last_upload_update > 3 or current == total:
@@ -2710,12 +2756,7 @@ async def process_download(client, status_msg, user_id, user_name, url, custom_n
             os.remove(yt_thumb_path)
             
     finally:
-        if user_id in CANCEL_REQUESTS:
-            CANCEL_REQUESTS.remove(user_id)
-        if user_id in ACTIVE_TASKS:
-            ACTIVE_TASKS[user_id] -= 1
-            if ACTIVE_TASKS[user_id] <= 0:
-                del ACTIVE_TASKS[user_id]
+        finish_task(user_id)
 
 @app.on_message((filters.document | filters.video) & (filters.chat(ALLOWED_GROUP_ID) | filters.private))
 async def send_rename_button(client, message):
@@ -2805,6 +2846,7 @@ async def process_renamed_file(client, status_msg, user_id, user_name, original_
     if not original_msg or not original_msg.media:
         await status_msg.edit_text("❌ Original media message not found or invalid!")
         return
+    register_task(user_id)
 
     downloaded_file = None
     auto_thumb_path = None
@@ -2816,13 +2858,16 @@ async def process_renamed_file(client, status_msg, user_id, user_name, original_
         ])
         await status_msg.edit_text("📥 Downloading file for renaming (Full File)...", reply_markup=cancel_keyboard)
         
+        def rename_download_progress(current, total):
+            raise_if_task_cancelled(user_id)
+
         downloaded_file = await client.download_media(
             original_msg,
-            file_name="downloads/"
+            file_name="downloads/",
+            progress=rename_download_progress,
         )
 
-        if user_id in CANCEL_REQUESTS:
-            raise Exception("Task cancelled by user/admin.")
+        raise_if_task_cancelled(user_id)
 
         if not downloaded_file or not os.path.exists(downloaded_file):
             raise Exception("Failed to download file.")
@@ -2850,8 +2895,7 @@ async def process_renamed_file(client, status_msg, user_id, user_name, original_
 
         def upload_progress(current, total):
             nonlocal last_upload_update
-            if user_id in CANCEL_REQUESTS:
-                return
+            raise_if_task_cancelled(user_id)
 
             current_time = time.time()
             if current_time - last_upload_update > 3 or current == total:
@@ -2926,8 +2970,7 @@ async def process_renamed_file(client, status_msg, user_id, user_name, original_
         if auto_thumb_path and os.path.exists(auto_thumb_path):
             os.remove(auto_thumb_path)
     finally:
-        if user_id in CANCEL_REQUESTS:
-            CANCEL_REQUESTS.remove(user_id)
+        finish_task(user_id)
 
 async def main():
     await start_web_server()
