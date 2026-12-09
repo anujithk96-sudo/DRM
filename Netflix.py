@@ -24,55 +24,55 @@ ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*m")
 NETFLIX_URL_PATTERN = r"https?://(?:[a-zA-Z0-9-]+\.)*netflix\.com[^\s]*"
 
 COMMON_LANG_NAMES = {
-    "af": "Afrikaans",
-    "ar": "Arabic",
-    "as": "Assamese",
-    "bn": "Bengali",
-    "bho": "Bhojpuri",
-    "cs": "Czech",
-    "da": "Danish",
-    "de": "German",
-    "el": "Greek",
-    "en": "English",
-    "es": "Spanish",
-    "fa": "Persian",
-    "fi": "Finnish",
-    "fil": "Filipino",
-    "fr": "French",
-    "gu": "Gujarati",
-    "he": "Hebrew",
-    "hi": "Hindi",
-    "hu": "Hungarian",
-    "id": "Indonesian",
-    "it": "Italian",
-    "ja": "Japanese",
-    "kn": "Kannada",
-    "ko": "Korean",
-    "mai": "Maithili",
-    "ml": "Malayalam",
-    "mr": "Marathi",
-    "ms": "Malay",
-    "ne": "Nepali",
-    "nl": "Dutch",
-    "no": "Norwegian",
-    "or": "Odia",
-    "pa": "Punjabi",
-    "pl": "Polish",
-    "pt": "Portuguese",
-    "ro": "Romanian",
-    "ru": "Russian",
-    "sa": "Sanskrit",
-    "si": "Sinhala",
-    "sv": "Swedish",
-    "ta": "Tamil",
-    "te": "Telugu",
-    "th": "Thai",
-    "tl": "Tagalog",
-    "tr": "Turkish",
-    "uk": "Ukrainian",
-    "ur": "Urdu",
-    "vi": "Vietnamese",
-    "zh": "Chinese",
+    "af": "AFR",
+    "ar": "ARA",
+    "as": "ASM",
+    "bn": "BEN",
+    "bho": "BHO",
+    "cs": "CZE",
+    "da": "DAN",
+    "de": "GER",
+    "el": "GRE",
+    "en": "ENG",
+    "es": "SPA",
+    "fa": "PER",
+    "fi": "FIN",
+    "fil": "FIL",
+    "fr": "FRE",
+    "gu": "GUJ",
+    "he": "HEB",
+    "hi": "HIN",
+    "hu": "HUN",
+    "id": "IND",
+    "it": "ITA",
+    "ja": "JPN",
+    "kn": "KAN",
+    "ko": "KOR",
+    "mai": "MAI",
+    "ml": "MAL",
+    "mr": "MAR",
+    "ms": "MAY",
+    "ne": "NEP",
+    "nl": "DUT",
+    "no": "NOR",
+    "or": "ORI",
+    "pa": "PAN",
+    "pl": "POL",
+    "pt": "POR",
+    "ro": "ROM",
+    "ru": "RUS",
+    "sa": "SAN",
+    "si": "SIN",
+    "sv": "SWE",
+    "ta": "TAM",
+    "te": "TEL",
+    "th": "THA",
+    "tl": "TGL",
+    "tr": "TUR",
+    "uk": "UKR",
+    "ur": "URD",
+    "vi": "VIE",
+    "zh": "CHI",
 }
 
 
@@ -127,40 +127,46 @@ def _normalize_lang_code(raw_lang) -> str:
     return code
 
 
+def _lang_short_tag(lang_code: str) -> str:
+    code = _normalize_lang_code(lang_code)
+    if not code or code == "default":
+        return "DEF"
+    base = code.split("-")[0]
+    if code in COMMON_LANG_NAMES:
+        return COMMON_LANG_NAMES[code]
+    if base in COMMON_LANG_NAMES:
+        return COMMON_LANG_NAMES[base]
+    return base.upper()[:4]
+
+
 def _format_lang_label(lang_code: str, lang_hint: str = "") -> str:
     """Format any language code cleanly, supporting both known and arbitrary languages."""
     code = _normalize_lang_code(lang_code)
     if not code or code == "default":
         return "Default"
+    short = _lang_short_tag(code)
     if lang_hint:
-        return f"{lang_hint.strip()} ({code})"
-    base = code.split("-")[0]
-    name = COMMON_LANG_NAMES.get(code) or COMMON_LANG_NAMES.get(base)
-    if name:
-        return f"{name} ({code})"
-    return code.upper()
+        return f"{lang_hint.strip()} ({short})"
+    return short
 
 
 def extract_available_languages(info: dict) -> tuple[list, dict]:
     """
     Automatically detect all available languages from yt-dlp info.
-    Returns (ordered_lang_codes, lang_labels_map).
+    Returns (ordered_lang_codes, lang_tags_map).
     """
     langs = []
-    labels = {}
+    tags = {}
     seen = set()
 
-    def _add_lang(raw_code, hint_text=""):
+    def _add_lang(raw_code):
         code = _normalize_lang_code(raw_code)
         if not code:
             return
         if code not in seen:
             seen.add(code)
             langs.append(code)
-        if hint_text and code not in labels:
-            labels[code] = f"{hint_text.strip()} ({code})"
-        elif code not in labels:
-            labels[code] = _format_lang_label(code)
+            tags[code] = _lang_short_tag(code)
 
     def _inspect_dict(d: dict):
         if not isinstance(d, dict):
@@ -176,19 +182,8 @@ def extract_available_languages(info: dict) -> tuple[list, dict]:
                 or fmt.get("audio_lang")
                 or ""
             )
-            hint = (
-                fmt.get("language_name")
-                or fmt.get("format_note")
-                or ""
-            )
-            # Clean format_note if it only repeats quality/codec info
-            clean_hint = ""
-            if isinstance(hint, str) and re.search(r"[A-Za-z]{3,}", hint):
-                if not re.fullmatch(r"[\d\spxkbaacmp4webmhdultrasd/+-]+", hint.strip(), re.I):
-                    clean_hint = hint.strip()
-
             if vcodec == "none" and acodec and acodec != "none":
-                _add_lang(lang_val, clean_hint)
+                _add_lang(lang_val)
 
         # Fallback: check any format with a language field
         if not langs:
@@ -208,9 +203,21 @@ def extract_available_languages(info: dict) -> tuple[list, dict]:
 
     if not langs:
         langs = ["default"]
-        labels["default"] = "Default"
+        tags["default"] = "DEF"
 
-    return langs, labels
+    return langs, tags
+
+
+def _build_language_prompt_text(available_langs: list, lang_tags: dict) -> str:
+    lang_tags = lang_tags or {}
+    lang_list_str = ", ".join(
+        lang_tags.get(l) or _lang_short_tag(l) for l in available_langs
+    )
+    return (
+        f"✅ <b>Auto-detected Audio Languages:</b>\n"
+        f"{html.escape(lang_list_str)}\n\n"
+        f"👇 <b>Select your preferred quality:</b>"
+    )
 
 
 def parse_episode_details(title: str):
@@ -316,7 +323,7 @@ def generate_stylish_filename(
     source = get_source_tag(url)
     lang_tag = ""
     if languages and languages != ["default"]:
-        lang_tag = "." + ".".join(clean(l.upper()) for l in languages)
+        lang_tag = "." + ".".join(clean(_lang_short_tag(l)) for l in languages)
     codec = "AAC" if res == "AUDIO" else "AAC2.0.H.264"
     ext = (extension or "mp4").lstrip(".")
 
@@ -342,7 +349,7 @@ def build_full_caption(
         "Default"
         if not languages or languages == ["default"]
         else ", ".join(
-            lang_labels.get(l) or _format_lang_label(l) for l in languages
+            lang_labels.get(l) or _lang_short_tag(l) for l in languages
         )
     )
 
@@ -400,7 +407,7 @@ def build_full_caption(
     )
 
 
-def build_netflix_format_string(quality: str, languages: list = None) -> str:
+def build_netflix_format_string(quality: str, languages: list = None, all_audio: bool = False) -> str:
     """Build yt-dlp format selector supporting chosen resolution and any selected language(s)."""
     q = str(quality or "best").strip().lower().rstrip("p")
     video_sel = f"bestvideo[height<={q}]" if q.isdigit() else "bestvideo"
@@ -411,6 +418,8 @@ def build_netflix_format_string(quality: str, languages: list = None) -> str:
         for l in (languages or [])
         if _normalize_lang_code(l) and _normalize_lang_code(l) != "default"
     ]
+    if all_audio:
+        return f"{video_sel}+bestaudio/{fallback_video}"
     if selected_langs:
         lang_clauses = []
         for l in selected_langs:
@@ -521,37 +530,28 @@ def _build_quality_keyboard():
     return InlineKeyboardMarkup(rows)
 
 
-def _build_language_keyboard(available_langs: list, selected_langs: set, lang_labels: dict = None):
-    """Build inline keyboard with tick toggle for multi-language + single-language quick download."""
-    lang_labels = lang_labels or {}
+def _build_language_keyboard(available_langs: list, selected_langs: set, lang_tags: dict = None):
+    """Build ordered language buttons one below another matching the SonyLIV UI."""
+    lang_tags = lang_tags or {}
     rows = []
     for lang in available_langs:
         is_checked = lang in selected_langs
-        tick = "☑️" if is_checked else "⬜"
-        label = lang_labels.get(lang) or _format_lang_label(lang)
-        short_code = lang.split("-")[0].upper()[:6]
+        mark = "☑️" if is_checked else "⬜"
+        short_tag = lang_tags.get(lang) or _lang_short_tag(lang)
         rows.append([
-            InlineKeyboardButton(f"{tick} {label}", callback_data=f"nf_ltog|{lang}"),
-            InlineKeyboardButton(f"⚡ Only {short_code}", callback_data=f"nf_lsolo|{lang}"),
+            InlineKeyboardButton(f"{mark} {short_tag} Audio", callback_data=f"nf_ltog|{lang}")
         ])
 
     rows.append([
-        InlineKeyboardButton("✅ Select All", callback_data="nf_lall"),
-        InlineKeyboardButton("🔄 Clear", callback_data="nf_lclr"),
+        InlineKeyboardButton("🚀 Start Download with Selected", callback_data="nf_ldone")
     ])
     rows.append([
-        InlineKeyboardButton("⬇️ Download Selected", callback_data="nf_ldone"),
-        InlineKeyboardButton("⬅️ Back to Qualities", callback_data="nf_back_q"),
+        InlineKeyboardButton("🌐 Download All Audio (Multi-Audio)", callback_data="nf_lall_dl")
+    ])
+    rows.append([
+        InlineKeyboardButton("⬅️ Back to Quality", callback_data="nf_back_q")
     ])
     return InlineKeyboardMarkup(rows)
-
-
-def _format_selected_summary(selected_langs: set, lang_labels: dict) -> str:
-    if not selected_langs:
-        return "None"
-    return ", ".join(
-        lang_labels.get(l) or _format_lang_label(l) for l in sorted(selected_langs)
-    )
 
 
 def register_netflix_handlers(
@@ -608,15 +608,15 @@ def register_netflix_handlers(
             norm_title = normalize_media_title(
                 info.get("title") or "Netflix Video", url=url, metadata=info
             )
-            available_langs, lang_labels = extract_available_languages(info)
+            available_langs, lang_tags = extract_available_languages(info)
             NETFLIX_USER_URLS[user_id] = {
                 "url": url,
                 "title": norm_title,
                 "info": info,
                 "available_langs": available_langs,
-                "lang_labels": lang_labels,
+                "lang_tags": lang_tags,
                 "selected_quality": None,
-                "selected_langs": set(),
+                "selected_langs": {available_langs[0]} if available_langs else set(),
             }
             await status_msg.edit_text(
                 f"🎬 <b>{html.escape(norm_title)}</b>\n\n👇 <b>Select quality:</b>",
@@ -639,19 +639,14 @@ def register_netflix_handlers(
             return
 
         available_langs = data.get("available_langs") or ["default"]
-        lang_labels = data.get("lang_labels") or {}
+        lang_tags = data.get("lang_tags") or {}
         data["selected_quality"] = quality
-        data["selected_langs"] = {available_langs[0]} if available_langs else set()
-
-        q_label = "Best Quality" if quality == "best" else f"{quality}p"
-        selected_text = _format_selected_summary(data["selected_langs"], lang_labels)
+        if not data.get("selected_langs"):
+            data["selected_langs"] = {available_langs[0]}
 
         await callback_query.message.edit_text(
-            f"🎬 <b>{html.escape(data['title'])}</b>\n"
-            f"📊 Quality: <b>{html.escape(q_label)}</b>\n"
-            f"🗣 Selected: <b>{html.escape(selected_text)}</b>\n\n"
-            f"Tick languages for <b>Multi-Language</b> or tap <b>Only</b> for <b>Single Language</b>:",
-            reply_markup=_build_language_keyboard(available_langs, data["selected_langs"], lang_labels),
+            _build_language_prompt_text(available_langs, lang_tags),
+            reply_markup=_build_language_keyboard(available_langs, data["selected_langs"], lang_tags),
             parse_mode=ParseMode.HTML,
         )
         await callback_query.answer()
@@ -686,66 +681,16 @@ def register_netflix_handlers(
             selected.add(lang)
 
         available_langs = data.get("available_langs") or ["default"]
-        lang_labels = data.get("lang_labels") or {}
-        q_label = "Best Quality" if data.get("selected_quality") == "best" else f"{data.get('selected_quality')}p"
-        selected_text = _format_selected_summary(selected, lang_labels)
+        lang_tags = data.get("lang_tags") or {}
 
         await callback_query.message.edit_text(
-            f"🎬 <b>{html.escape(data['title'])}</b>\n"
-            f"📊 Quality: <b>{html.escape(q_label)}</b>\n"
-            f"🗣 Selected: <b>{html.escape(selected_text)}</b>\n\n"
-            f"Tick languages for <b>Multi-Language</b> or tap <b>Only</b> for <b>Single Language</b>:",
-            reply_markup=_build_language_keyboard(available_langs, selected, lang_labels),
+            _build_language_prompt_text(available_langs, lang_tags),
+            reply_markup=_build_language_keyboard(available_langs, selected, lang_tags),
             parse_mode=ParseMode.HTML,
         )
         await callback_query.answer()
 
-    @app.on_callback_query(filters.regex(r"^nf_lall$"))
-    async def select_all_netflix_languages(client, callback_query: CallbackQuery):
-        user_id = callback_query.from_user.id
-        data = NETFLIX_USER_URLS.get(user_id)
-        if not data:
-            await callback_query.answer("❌ Link expired. Send the Netflix URL again.", show_alert=True)
-            return
-        available_langs = data.get("available_langs") or ["default"]
-        lang_labels = data.get("lang_labels") or {}
-        data["selected_langs"] = set(available_langs)
-        q_label = "Best Quality" if data.get("selected_quality") == "best" else f"{data.get('selected_quality')}p"
-        selected_text = _format_selected_summary(data["selected_langs"], lang_labels)
-
-        await callback_query.message.edit_text(
-            f"🎬 <b>{html.escape(data['title'])}</b>\n"
-            f"📊 Quality: <b>{html.escape(q_label)}</b>\n"
-            f"🗣 Selected: <b>{html.escape(selected_text)}</b>\n\n"
-            f"Tick languages for <b>Multi-Language</b> or tap <b>Only</b> for <b>Single Language</b>:",
-            reply_markup=_build_language_keyboard(available_langs, data["selected_langs"], lang_labels),
-            parse_mode=ParseMode.HTML,
-        )
-        await callback_query.answer("✅ All languages selected")
-
-    @app.on_callback_query(filters.regex(r"^nf_lclr$"))
-    async def clear_netflix_languages(client, callback_query: CallbackQuery):
-        user_id = callback_query.from_user.id
-        data = NETFLIX_USER_URLS.get(user_id)
-        if not data:
-            await callback_query.answer("❌ Link expired. Send the Netflix URL again.", show_alert=True)
-            return
-        available_langs = data.get("available_langs") or ["default"]
-        lang_labels = data.get("lang_labels") or {}
-        data["selected_langs"] = set()
-        q_label = "Best Quality" if data.get("selected_quality") == "best" else f"{data.get('selected_quality')}p"
-
-        await callback_query.message.edit_text(
-            f"🎬 <b>{html.escape(data['title'])}</b>\n"
-            f"📊 Quality: <b>{html.escape(q_label)}</b>\n"
-            f"🗣 Selected: <b>None</b>\n\n"
-            f"Tick languages for <b>Multi-Language</b> or tap <b>Only</b> for <b>Single Language</b>:",
-            reply_markup=_build_language_keyboard(available_langs, set(), lang_labels),
-            parse_mode=ParseMode.HTML,
-        )
-        await callback_query.answer("🔄 Selection cleared")
-
-    @app.on_callback_query(filters.regex(r"^(nf_ldone|nf_lsolo\|)"))
+    @app.on_callback_query(filters.regex(r"^(nf_ldone|nf_lall_dl)$"))
     async def download_netflix_callback(client, callback_query: CallbackQuery):
         user_id = callback_query.from_user.id
         data = NETFLIX_USER_URLS.get(user_id)
@@ -757,12 +702,14 @@ def register_netflix_handlers(
             return
 
         quality = data.get("selected_quality") or "best"
-        lang_labels = data.get("lang_labels") or {}
-        if callback_query.data.startswith("nf_lsolo|"):
-            solo_lang = callback_query.data.split("|", 1)[1]
-            chosen_langs = [solo_lang] if solo_lang != "default" else ["default"]
+        available_langs = data.get("available_langs") or ["default"]
+        lang_tags = data.get("lang_tags") or {}
+        download_all_audio = callback_query.data == "nf_lall_dl"
+
+        if download_all_audio:
+            chosen_langs = list(available_langs)
         else:
-            chosen_langs = sorted(data.get("selected_langs") or [])
+            chosen_langs = [l for l in available_langs if l in (data.get("selected_langs") or set())]
             if not chosen_langs:
                 chosen_langs = ["default"]
 
@@ -784,9 +731,9 @@ def register_netflix_handlers(
             pass
 
         lang_summary = (
-            "Default"
-            if chosen_langs == ["default"]
-            else ", ".join(l.upper() for l in chosen_langs)
+            "Multi-Audio"
+            if download_all_audio
+            else ("Default" if chosen_langs == ["default"] else ", ".join(lang_tags.get(l) or _lang_short_tag(l) for l in chosen_langs))
         )
         cancel_keyboard = InlineKeyboardMarkup([[
             InlineKeyboardButton("✖️ Cancel Task", callback_data=f"nf_cancel_{user_id}")
@@ -803,7 +750,7 @@ def register_netflix_handlers(
 
         try:
             opts = {
-                "format": build_netflix_format_string(quality, chosen_langs),
+                "format": build_netflix_format_string(quality, chosen_langs, all_audio=download_all_audio),
                 "outtmpl": outtmpl_path,
                 "noplaylist": False,
                 "nocheckcertificate": True,
@@ -862,7 +809,7 @@ def register_netflix_handlers(
                 elapsed,
                 url,
                 languages=chosen_langs,
-                lang_labels=lang_labels,
+                lang_tags=lang_tags,
             )
 
             _raise_if_netflix_cancelled(user_id)
