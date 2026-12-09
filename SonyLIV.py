@@ -3,6 +3,17 @@ import re
 from urllib.parse import urlparse
 
 
+def is_sonyliv_url(url: str) -> bool:
+    """Check whether the given URL belongs to SonyLIV."""
+    host = (urlparse(url or "").hostname or "").lower().removeprefix("www.")
+    return host.endswith("sonyliv.com")
+
+
+def register_sonyliv_handlers(*args, **kwargs):
+    """Placeholder handler registration so bot.py imports cleanly."""
+    return None
+
+
 def get_source_tag(url: str) -> str:
     """Return SONYLIV tag for SonyLIV URLs."""
     host = (urlparse(url or "").hostname or "").lower().removeprefix("www.")
@@ -34,7 +45,7 @@ def parse_episode_details(title: str):
         m = re.search(r"(?i)(?:episode|ep|e)[ ._-]*(\d{1,3})", raw)
         episode = int(m.group(1)) if m else 1
     series = re.sub(
-        r"(?i)[ ._-]*(?:S\d{1,2}[ ._-]*E\d{1,3}|Season[ ._-]*\d{1,2}[ ._-]+Episode[ ._\-]*\d{1,3}|\d{1,2}x\d{1,3}).*$",
+        r"(?i)[ ._-]*(?:S\d{1,2}[ ._-]*E\d{1,3}|Season[ ._-]*\d{1,2}[ ._\-]*Episode[ ._\-]*\d{1,3}|\d{1,2}x\d{1,3}).*$",
         "",
         raw,
     ).strip(" ._-")
