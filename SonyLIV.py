@@ -19,7 +19,7 @@ SONYLIV_ACTIVE_TASKS = set()
 SONYLIV_QUALITIES = [360, 480, 720, 1080]
 ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*m")
 
-ZEE5_URL_PATTERN = r"https?://(?:[a-zA-Z0-9-]+\.)*zee5\.com[^\s]*"
+SUNNXT_URL_PATTERN = r"https?://(?:[a-zA-Z0-9-]+\.)*sunnxt\.com[^\s]*"
 
 
 def clean_ansi(text_val) -> str:
@@ -47,14 +47,14 @@ def format_duration(seconds: int) -> str:
 
 
 def is_sonyliv_url(url: str) -> bool:
-    """Check whether the given URL belongs to ZEE5 (kept name for compatibility)."""
+    """Check whether the given URL belongs to Sun NXT (kept name for compatibility)."""
     host = (urlparse(url or "").hostname or "").lower().removeprefix("www.")
-    return host == "zee5.com" or host.endswith(".zee5.com")
+    return host == "sunnxt.com" or host.endswith(".sunnxt.com")
 
 
 def get_source_tag(url: str) -> str:
-    """Return ZEE5 tag for ZEE5 URLs."""
-    return "ZEE5"
+    """Return SUNNXT tag for Sun NXT URLs."""
+    return "SUNNXT"
 
 
 def parse_episode_details(title: str):
@@ -90,7 +90,7 @@ def parse_episode_details(title: str):
 
 
 def normalize_media_title(title: str, url: str = "", metadata: dict = None) -> str:
-    """Build a stable Series SxxExx Episode Title from extractor metadata and ZEE5 URLs."""
+    """Build a stable Series SxxExx Episode Title from extractor metadata and Sun NXT URLs."""
     metadata = metadata or {}
     raw_title = str(title or metadata.get("title") or "Video").strip()
     series = (
@@ -141,7 +141,7 @@ def normalize_media_title(title: str, url: str = "", metadata: dict = None) -> s
 
 
 def generate_stylish_filename(title: str, resolution: str, extension: str = "mp4", url: str = "") -> str:
-    """Build a release-style filename while preserving real ZEE5 episode/promo titles."""
+    """Build a release-style filename while preserving real Sun NXT episode/promo titles."""
     def clean(value):
         value = re.sub(r"[\s\-_.,():'\[\]]+", ".", str(value or "Unknown"))
         return re.sub(r"[^A-Za-z0-9.]+", ".", value).strip(".") or "Unknown"
@@ -155,8 +155,8 @@ def generate_stylish_filename(title: str, resolution: str, extension: str = "mp4
     codec = "AAC" if res == "AUDIO" else "AAC2.0.H.264"
     ext = (extension or "mp4").lstrip(".")
 
-    if source == "ZEE5":
-        return f"{clean(title)}.{clean(res)}.ZEE5.WEB-DL.{codec}-Shitij.{ext}"
+    if source == "SUNNXT":
+        return f"{clean(title)}.{clean(res)}.SUNNXT.WEB-DL.{codec}-Shitij.{ext}"
 
     series, season, episode, episode_title = parse_episode_details(title)
     return f"{clean(series)}.S{season:02d}E{episode:02d}.{clean(episode_title)}.{clean(res)}.{source}.WEB-DL.{codec}-Shitij.{ext}"
@@ -165,7 +165,7 @@ def generate_stylish_filename(title: str, resolution: str, extension: str = "mp4
 def build_full_caption(title: str, quality: str, size: int, elapsed: float, url: str) -> str:
     source = get_source_tag(url)
 
-    if source == "ZEE5":
+    if source == "SUNNXT":
         raw_title = (title or "Video").strip()
 
         episode_patterns = [
@@ -192,7 +192,7 @@ def build_full_caption(title: str, quality: str, size: int, elapsed: float, url:
                 f"📺 **Episode:** S{season_no:02d}E{episode_no:02d} - {episode_name}\n"
                 f"📊 **Quality:** {quality}\n"
                 f"📦 **Size:** {format_size(size)}\n"
-                f"🌐 **Website:** ZEE5"
+                f"🌐 **Website:** Sun NXT"
             )
 
         return (
@@ -200,7 +200,7 @@ def build_full_caption(title: str, quality: str, size: int, elapsed: float, url:
             f"🎞 **Type:** Promo Clip\n"
             f"📊 **Quality:** {quality}\n"
             f"📦 **Size:** {format_size(size)}\n"
-            f"🌐 **Website:** ZEE5"
+            f"🌐 **Website:** Sun NXT"
         )
 
     series, season, episode, episode_title = parse_episode_details(title)
@@ -263,7 +263,7 @@ def register_sonyliv_handlers(
     user_links=None,
     **kwargs,
 ):
-    """Register ZEE5 URL and download handlers (handler name kept for compatibility)."""
+    """Register Sun NXT URL and download handlers (handler name kept for compatibility)."""
     admin_ids = set(admin_ids or [])
     if isinstance(user_links, dict):
         SONYLIV_USER_URLS.update(user_links)
@@ -280,16 +280,16 @@ def register_sonyliv_handlers(
 
     @app.on_message(
         filters.private
-        & filters.regex(ZEE5_URL_PATTERN)
+        & filters.regex(SUNNXT_URL_PATTERN)
         & ~filters.command(["start", "help", "settings", "cancel", "status"])
     )
     async def handle_sonyliv_url(client, message):
         user_id = message.from_user.id
-        url_match = re.search(ZEE5_URL_PATTERN, message.text or "")
+        url_match = re.search(SUNNXT_URL_PATTERN, message.text or "")
         if not url_match:
             return
         url = url_match.group(0).rstrip(".,)")
-        status_msg = await message.reply_text("⏳ Fetching ZEE5 video info...")
+        status_msg = await message.reply_text("⏳ Fetching Sun NXT video info...")
         try:
             opts = {
                 "quiet": True,
@@ -305,7 +305,7 @@ def register_sonyliv_handlers(
 
             info = await asyncio.to_thread(extract)
             norm_title = normalize_media_title(
-                info.get("title") or "ZEE5 Video", url=url, metadata=info
+                info.get("title") or "Sun NXT Video", url=url, metadata=info
             )
             SONYLIV_USER_URLS[user_id] = {
                 "url": url,
@@ -319,7 +319,7 @@ def register_sonyliv_handlers(
             )
         except Exception as exc:
             await status_msg.edit_text(
-                f"❌ Could not fetch ZEE5 info: <code>{html.escape(clean_ansi(exc)[:500])}</code>",
+                f"❌ Could not fetch Sun NXT info: <code>{html.escape(clean_ansi(exc)[:500])}</code>",
                 parse_mode=ParseMode.HTML,
             )
 
@@ -329,10 +329,10 @@ def register_sonyliv_handlers(
         quality = callback_query.data.split("|")[1]
         data = SONYLIV_USER_URLS.get(user_id)
         if not data:
-            await callback_query.answer("❌ Link expired. Send the ZEE5 URL again.", show_alert=True)
+            await callback_query.answer("❌ Link expired. Send the Sun NXT URL again.", show_alert=True)
             return
         if user_id in SONYLIV_ACTIVE_TASKS and user_id not in admin_ids:
-            await callback_query.answer("⚠️ A ZEE5 task is already running.", show_alert=True)
+            await callback_query.answer("⚠️ A Sun NXT task is already running.", show_alert=True)
             return
 
         SONYLIV_ACTIVE_TASKS.add(user_id)
@@ -351,7 +351,7 @@ def register_sonyliv_handlers(
 
         status_msg = await client.send_message(
             chat_id=callback_query.message.chat.id,
-            text=f"⏳ Downloading ZEE5 ({html.escape(str(quality))})...",
+            text=f"⏳ Downloading Sun NXT ({html.escape(str(quality))})...",
             parse_mode=ParseMode.HTML,
         )
 
@@ -400,11 +400,11 @@ def register_sonyliv_handlers(
                 try:
                     await sent_msg.copy(chat_id=database_channel_id)
                 except Exception:
-                    logger.exception("ZEE5: failed to copy to database channel")
+                    logger.exception("SUNNXT: failed to copy to database channel")
             await status_msg.delete()
         except Exception as exc:
             await status_msg.edit_text(
-                f"❌ ZEE5 download failed: <code>{html.escape(clean_ansi(exc)[:600])}</code>",
+                f"❌ Sun NXT download failed: <code>{html.escape(clean_ansi(exc)[:600])}</code>",
                 parse_mode=ParseMode.HTML,
             )
         finally:
