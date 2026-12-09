@@ -215,10 +215,8 @@ def build_full_caption(title: str, quality: str, size: int, elapsed: float, url:
 
 
 def build_sonyliv_format_string(quality: str) -> str:
-    """Safe format selector with fallbacks so yt-dlp does not fail on missing exact formats."""
+    """Fallback format selector so yt-dlp does not fail when a specific format is absent."""
     q = str(quality or "best").strip().lower().rstrip("p")
-    if q in {"best", "audio", "mp3"}:
-        return "bestvideo+bestaudio/best"
     if q.isdigit():
         h = int(q)
         return f"bestvideo[height<={h}]+bestaudio/best[height<={h}]/bestvideo+bestaudio/best"
@@ -241,17 +239,6 @@ def _resolve_downloaded_file(ydl, info, outtmpl_path):
     return candidate
 
 
-def _get_sonyliv_cookie_file():
-    cookie_path = os.getenv("SONYLIV_COOKIES")
-    if cookie_path and os.path.isfile(cookie_path):
-        return cookie_path
-    if os.path.isfile("sonyliv_cookies.txt"):
-        return "sonyliv_cookies.txt"
-    if os.path.isfile("cookies.txt"):
-        return "cookies.txt"
-    return None
-
-
 def _build_quality_keyboard():
     rows = []
     for i in range(0, len(SONYLIV_QUALITIES), 2):
@@ -271,43 +258,13 @@ def register_sonyliv_handlers(
     settings_provider=None,
     database_channel_id=None,
     log_channel_id=None,
+    user_links=None,
+    **kwargs,
 ):
     """Register SonyLIV URL and download handlers."""
     admin_ids = set(admin_ids or [])
-
-    def _get_progress_hook(message, user_id, title="Downloading SonyLIV"):
-        last_update = 0.0
-
-        def hook(d):
-            nonlocal last_update
-            if user_id in SONYLIV_CANCEL_REQUESTS:
-                raise Exception("Task cancelled by user.")
-            status = d.get("status")
-            if status in ("downloading", "finished"):
-                now = time.time()
-                if status == "finished" or (now - last_update >= 2.5):
-                    pct = "100.0%" if status == "finished" else (clean_ansi(d.get("_percent_str", "0%")) or "0%")
-                    speed = clean_ansi(d.get("_speed_str", "N/A")) or "N/A"
-                    eta = clean_ansi(d.get("_eta_str", "00:00" if status == "finished" else "N/A")) or "N/A"
-                    kb = InlineKeyboardMarkup([
-                        [InlineKeyboardButton("✖️ Cancel Task", callback_data=f"sl_cancel_{user_id}")]
-                    ])
-                    text = (
-                        f"📥 <b>{html.escape(title)}...</b>\n\n"
-                        f"📊 <b>Progress:</b> <code>{html.escape(pct)}</code>\n"
-                        f"🚀 <b>Speed:</b> <code>{html.escape(speed)}</code>\n"
-                        f"⏱️ <b>ETA:</b> <code>{html.escape(eta)}</code>"
-                    )
-                    try:
-                        asyncio.run_coroutine_threadsafe(
-                            message.edit_text(text, reply_markup=kb, parse_mode=ParseMode.HTML),
-                            app.loop,
-                        )
-                    except Exception:
-                        pass
-                    last_update = now
-
-        return hook
+    if isinstance(user_links, dict):
+        SONYLIV_USER_URLS.update(user_links)
 
     @app.on_callback_query(filters.regex(r"^sl_cancel_"))
     async def cancel_sonyliv_task(client, callback_query: CallbackQuery):
@@ -339,9 +296,6 @@ def register_sonyliv_handlers(
                 "noplaylist": True,
                 "nocheckcertificate": True,
             }
-            cookie_file = _get_sonyliv_cookie_file()
-            if cookie_file:
-                opts["cookiefile"] = cookie_file
 
             def extract():
                 with yt_dlp.YoutubeDL(opts) as ydl:
@@ -405,11 +359,7 @@ def register_sonyliv_handlers(
                 "outtmpl": outtmpl_path,
                 "noplaylist": True,
                 "nocheckcertificate": True,
-                "progress_hooks": [_get_progress_hook(status_msg, user_id, norm_title)],
             }
-            cookie_file = _get_sonyliv_cookie_file()
-            if cookie_file:
-                opts["cookiefile"] = cookie_file
 
             def run_dl():
                 with yt_dlp.YoutubeDL(opts) as ydl:
@@ -449,15 +399,6 @@ def register_sonyliv_handlers(
                     await sent_msg.copy(chat_id=database_channel_id)
                 except Exception:
                     logger.exception("SonyLIV: failed to copy to database channel")
-            if log_channel_id:
-                try:
-                    await client.send_message(
-                        log_channel_id,
-                        f"📥 SonyLIV downloaded by <code>{user_id}</code>: <code>{html.escape(styled_name)}</code>",
-                        parse_mode=ParseMode.HTML,
-                    )
-                except Exception:
-                    pass
             await status_msg.delete()
         except Exception as exc:
             await status_msg.edit_text(
