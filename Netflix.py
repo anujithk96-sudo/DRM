@@ -15,13 +15,65 @@ from pyrogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMa
 
 logger = logging.getLogger(__name__)
 
-SONYLIV_USER_URLS = {}
-SONYLIV_CANCEL_REQUESTS = set()
-SONYLIV_ACTIVE_TASKS = set()
-SONYLIV_QUALITIES = [360, 480, 720, 1080]
+NETFLIX_USER_URLS = {}
+NETFLIX_CANCEL_REQUESTS = set()
+NETFLIX_ACTIVE_TASKS = set()
+NETFLIX_QUALITIES = [280, 360, 480, 576, 720, 1080]
 ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*m")
 
 NETFLIX_URL_PATTERN = r"https?://(?:[a-zA-Z0-9-]+\.)*netflix\.com[^\s]*"
+
+COMMON_LANG_NAMES = {
+    "af": "Afrikaans",
+    "ar": "Arabic",
+    "as": "Assamese",
+    "bn": "Bengali",
+    "bho": "Bhojpuri",
+    "cs": "Czech",
+    "da": "Danish",
+    "de": "German",
+    "el": "Greek",
+    "en": "English",
+    "es": "Spanish",
+    "fa": "Persian",
+    "fi": "Finnish",
+    "fil": "Filipino",
+    "fr": "French",
+    "gu": "Gujarati",
+    "he": "Hebrew",
+    "hi": "Hindi",
+    "hu": "Hungarian",
+    "id": "Indonesian",
+    "it": "Italian",
+    "ja": "Japanese",
+    "kn": "Kannada",
+    "ko": "Korean",
+    "mai": "Maithili",
+    "ml": "Malayalam",
+    "mr": "Marathi",
+    "ms": "Malay",
+    "ne": "Nepali",
+    "nl": "Dutch",
+    "no": "Norwegian",
+    "or": "Odia",
+    "pa": "Punjabi",
+    "pl": "Polish",
+    "pt": "Portuguese",
+    "ro": "Romanian",
+    "ru": "Russian",
+    "sa": "Sanskrit",
+    "si": "Sinhala",
+    "sv": "Swedish",
+    "ta": "Tamil",
+    "te": "Telugu",
+    "th": "Thai",
+    "tl": "Tagalog",
+    "tr": "Turkish",
+    "uk": "Ukrainian",
+    "ur": "Urdu",
+    "vi": "Vietnamese",
+    "zh": "Chinese",
+}
 
 
 def clean_ansi(text_val) -> str:
@@ -48,8 +100,8 @@ def format_duration(seconds: int) -> str:
     return f"{mins:02d}:{secs:02d}"
 
 
-def is_sonyliv_url(url: str) -> bool:
-    """Check whether the given URL belongs to Netflix (kept name for compatibility)."""
+def is_netflix_url(url: str) -> bool:
+    """Check whether the given URL belongs to Netflix."""
     host = (urlparse(url or "").hostname or "").lower().removeprefix("www.")
     return host == "netflix.com" or host.endswith(".netflix.com")
 
@@ -57,6 +109,103 @@ def is_sonyliv_url(url: str) -> bool:
 def get_source_tag(url: str) -> str:
     """Return NETFLIX tag for Netflix URLs."""
     return "NETFLIX"
+
+
+def _normalize_lang_code(raw_lang) -> str:
+    """Normalize any language tag/code from metadata without dropping unknown codes."""
+    if not raw_lang:
+        return ""
+    code = str(raw_lang).strip().lower().replace("_", "-")
+    code = re.sub(r"[^a-z0-9-]", "", code)
+    if not code or code in {"none", "null", "und", "unknown", "misc"}:
+        return ""
+    return code
+
+
+def _format_lang_label(lang_code: str, lang_hint: str = "") -> str:
+    """Format any language code cleanly, supporting both known and arbitrary languages."""
+    code = _normalize_lang_code(lang_code)
+    if not code or code == "default":
+        return "Default"
+    if lang_hint:
+        return f"{lang_hint.strip()} ({code})"
+    base = code.split("-")[0]
+    name = COMMON_LANG_NAMES.get(code) or COMMON_LANG_NAMES.get(base)
+    if name:
+        return f"{name} ({code})"
+    return code.upper()
+
+
+def extract_available_languages(info: dict) -> tuple[list, dict]:
+    """
+    Automatically detect all available languages from yt-dlp info.
+    Returns (ordered_lang_codes, lang_labels_map).
+    """
+    langs = []
+    labels = {}
+    seen = set()
+
+    def _add_lang(raw_code, hint_text=""):
+        code = _normalize_lang_code(raw_code)
+        if not code:
+            return
+        if code not in seen:
+            seen.add(code)
+            langs.append(code)
+        if hint_text and code not in labels:
+            labels[code] = f"{hint_text.strip()} ({code})"
+        elif code not in labels:
+            labels[code] = _format_lang_label(code)
+
+    def _inspect_dict(d: dict):
+        if not isinstance(d, dict):
+            return
+        for fmt in d.get("formats") or []:
+            if not isinstance(fmt, dict):
+                continue
+            vcodec = (fmt.get("vcodec") or "").lower()
+            acodec = (fmt.get("acodec") or "").lower()
+            lang_val = (
+                fmt.get("language")
+                or fmt.get("lang")
+                or fmt.get("audio_lang")
+                or ""
+            )
+            hint = (
+                fmt.get("language_name")
+                or fmt.get("format_note")
+                or ""
+            )
+            # Clean format_note if it only repeats quality/codec info
+            clean_hint = ""
+            if isinstance(hint, str) and re.search(r"[A-Za-z]{3,}", hint):
+                if not re.fullmatch(r"[\d\spxkbaacmp4webmhdultrasd/+-]+", hint.strip(), re.I):
+                    clean_hint = hint.strip()
+
+            if vcodec == "none" and acodec and acodec != "none":
+                _add_lang(lang_val, clean_hint)
+
+        # Fallback: check any format with a language field
+        if not langs:
+            for fmt in d.get("formats") or []:
+                if isinstance(fmt, dict):
+                    lang_val = fmt.get("language") or fmt.get("lang") or ""
+                    _add_lang(lang_val)
+
+        # Also inspect entries if playlist/multi-item metadata is present
+        entries = d.get("entries")
+        if isinstance(entries, list):
+            for ent in entries:
+                if isinstance(ent, dict):
+                    _inspect_dict(ent)
+
+    _inspect_dict(info or {})
+
+    if not langs:
+        langs = ["default"]
+        labels["default"] = "Default"
+
+    return langs, labels
 
 
 def parse_episode_details(title: str):
@@ -108,7 +257,7 @@ def normalize_media_title(title: str, url: str = "", metadata: dict = None) -> s
     if isinstance(episode_title, (int, float)):
         episode_title = raw_title
 
-    if is_sonyliv_url(url):
+    if is_netflix_url(url):
         has_explicit_episode = bool(
             season
             and episode
@@ -142,7 +291,13 @@ def normalize_media_title(title: str, url: str = "", metadata: dict = None) -> s
     return f"{series} S{season:02d}E{episode:02d} {episode_title}".strip()
 
 
-def generate_stylish_filename(title: str, resolution: str, extension: str = "mp4", url: str = "") -> str:
+def generate_stylish_filename(
+    title: str,
+    resolution: str,
+    extension: str = "mp4",
+    url: str = "",
+    languages: list = None,
+) -> str:
     """Build a release-style filename while preserving real Netflix episode/promo titles."""
     def clean(value):
         value = re.sub(r"[\s\-_.,():'\[\]|/\\]+", ".", str(value or "Unknown"))
@@ -154,18 +309,37 @@ def generate_stylish_filename(title: str, resolution: str, extension: str = "mp4
     if res == "audio":
         res = "AUDIO"
     source = get_source_tag(url)
+    lang_tag = ""
+    if languages and languages != ["default"]:
+        lang_tag = "." + ".".join(clean(l.upper()) for l in languages)
     codec = "AAC" if res == "AUDIO" else "AAC2.0.H.264"
     ext = (extension or "mp4").lstrip(".")
 
     if source == "NETFLIX":
-        return f"{clean(title)}.{clean(res)}.NETFLIX.WEB-DL.{codec}-Shitij.{ext}"
+        return f"{clean(title)}.{clean(res)}{lang_tag}.NETFLIX.WEB-DL.{codec}-Shitij.{ext}"
 
     series, season, episode, episode_title = parse_episode_details(title)
-    return f"{clean(series)}.S{season:02d}E{episode:02d}.{clean(episode_title)}.{clean(res)}.{source}.WEB-DL.{codec}-Shitij.{ext}"
+    return f"{clean(series)}.S{season:02d}E{episode:02d}.{clean(episode_title)}.{clean(res)}{lang_tag}.{source}.WEB-DL.{codec}-Shitij.{ext}"
 
 
-def build_full_caption(title: str, quality: str, size: int, elapsed: float, url: str) -> str:
+def build_full_caption(
+    title: str,
+    quality: str,
+    size: int,
+    elapsed: float,
+    url: str,
+    languages: list = None,
+    lang_labels: dict = None,
+) -> str:
     source = get_source_tag(url)
+    lang_labels = lang_labels or {}
+    lang_text = (
+        "Default"
+        if not languages or languages == ["default"]
+        else ", ".join(
+            lang_labels.get(l) or _format_lang_label(l) for l in languages
+        )
+    )
 
     if source == "NETFLIX":
         raw_title = (title or "Video").strip()
@@ -192,6 +366,7 @@ def build_full_caption(title: str, quality: str, size: int, elapsed: float, url:
             return (
                 f"🎬 **Serial Name:** {series_name}\n"
                 f"📺 **Episode:** S{season_no:02d}E{episode_no:02d} - {episode_name}\n"
+                f"🗣 **Audio:** {lang_text}\n"
                 f"📊 **Quality:** {quality}\n"
                 f"📦 **Size:** {format_size(size)}\n"
                 f"🌐 **Website:** Netflix"
@@ -200,6 +375,7 @@ def build_full_caption(title: str, quality: str, size: int, elapsed: float, url:
         return (
             f"🎬 **Title:** {raw_title}\n"
             f"🎞 **Type:** Promo Clip\n"
+            f"🗣 **Audio:** {lang_text}\n"
             f"📊 **Quality:** {quality}\n"
             f"📦 **Size:** {format_size(size)}\n"
             f"🌐 **Website:** Netflix"
@@ -209,6 +385,7 @@ def build_full_caption(title: str, quality: str, size: int, elapsed: float, url:
     return (
         f"🎬 **Serial Name:** {series}\n"
         f"📺 **Episode Title:** {episode_title}\n"
+        f"🗣 **Audio:** {lang_text}\n"
         f"📊 **Quality:** {quality}\n"
         f"📦 **Size:** {format_size(size)}\n"
         f"📚 **Season:** {season}\n"
@@ -218,13 +395,30 @@ def build_full_caption(title: str, quality: str, size: int, elapsed: float, url:
     )
 
 
-def build_sonyliv_format_string(quality: str) -> str:
-    """Fallback format selector so yt-dlp does not fail when a specific format is absent."""
+def build_netflix_format_string(quality: str, languages: list = None) -> str:
+    """Build yt-dlp format selector supporting chosen resolution and any selected language(s)."""
     q = str(quality or "best").strip().lower().rstrip("p")
-    if q.isdigit():
-        h = int(q)
-        return f"bestvideo[height<={h}]+bestaudio/best[height<={h}]/bestvideo+bestaudio/best"
-    return "bestvideo+bestaudio/best"
+    video_sel = f"bestvideo[height<={q}]" if q.isdigit() else "bestvideo"
+    fallback_video = f"best[height<={q}]/best" if q.isdigit() else "best"
+
+    selected_langs = [
+        _normalize_lang_code(l)
+        for l in (languages or [])
+        if _normalize_lang_code(l) and _normalize_lang_code(l) != "default"
+    ]
+    if selected_langs:
+        lang_clauses = []
+        for l in selected_langs:
+            base = l.split("-")[0]
+            lang_clauses.append(f"bestaudio[language={l}]")
+            if base != l:
+                lang_clauses.append(f"bestaudio[language^={base}]")
+            else:
+                lang_clauses.append(f"bestaudio[language^={l}]")
+        lang_expr = "/".join(dict.fromkeys(lang_clauses))
+        return f"{video_sel}+({lang_expr})/bestaudio/{fallback_video}"
+
+    return f"{video_sel}+bestaudio/{fallback_video}"
 
 
 def _resolve_downloaded_file(ydl, info, work_dir, outtmpl_path):
@@ -235,7 +429,6 @@ def _resolve_downloaded_file(ydl, info, work_dir, outtmpl_path):
     candidates = []
 
     if isinstance(info, dict):
-        # If playlist/entries exist, collect entries too
         entries = info.get("entries")
         if isinstance(entries, list):
             for ent in entries:
@@ -274,7 +467,6 @@ def _resolve_downloaded_file(ydl, info, work_dir, outtmpl_path):
                 if os.path.exists(p) and os.path.getsize(p) > 0:
                     return p
 
-    # Fallback: scan work_dir for the largest completed media file
     if work_dir and os.path.isdir(work_dir):
         found_files = []
         for root, _, files in os.walk(work_dir):
@@ -314,17 +506,50 @@ def _cleanup_dir(dir_path: str):
 
 def _build_quality_keyboard():
     rows = []
-    for i in range(0, len(SONYLIV_QUALITIES), 2):
-        pair = SONYLIV_QUALITIES[i : i + 2]
+    for i in range(0, len(NETFLIX_QUALITIES), 2):
+        pair = NETFLIX_QUALITIES[i : i + 2]
         rows.append([
-            InlineKeyboardButton(f"📹 {q}p", callback_data=f"sl_dl|{q}")
+            InlineKeyboardButton(f"📹 {q}p", callback_data=f"nf_q|{q}")
             for q in pair
         ])
-    rows.append([InlineKeyboardButton("🎬 Best Quality", callback_data="sl_dl|best")])
+    rows.append([InlineKeyboardButton("🎬 Best Quality", callback_data="nf_q|best")])
     return InlineKeyboardMarkup(rows)
 
 
-def register_sonyliv_handlers(
+def _build_language_keyboard(available_langs: list, selected_langs: set, lang_labels: dict = None):
+    """Build inline keyboard with tick toggle for multi-language + single-language quick download."""
+    lang_labels = lang_labels or {}
+    rows = []
+    for lang in available_langs:
+        is_checked = lang in selected_langs
+        tick = "☑️" if is_checked else "⬜"
+        label = lang_labels.get(lang) or _format_lang_label(lang)
+        short_code = lang.split("-")[0].upper()[:6]
+        rows.append([
+            InlineKeyboardButton(f"{tick} {label}", callback_data=f"nf_ltog|{lang}"),
+            InlineKeyboardButton(f"⚡ Only {short_code}", callback_data=f"nf_lsolo|{lang}"),
+        ])
+
+    rows.append([
+        InlineKeyboardButton("✅ Select All", callback_data="nf_lall"),
+        InlineKeyboardButton("🔄 Clear", callback_data="nf_lclr"),
+    ])
+    rows.append([
+        InlineKeyboardButton("⬇️ Download Selected", callback_data="nf_ldone"),
+        InlineKeyboardButton("⬅️ Back to Qualities", callback_data="nf_back_q"),
+    ])
+    return InlineKeyboardMarkup(rows)
+
+
+def _format_selected_summary(selected_langs: set, lang_labels: dict) -> str:
+    if not selected_langs:
+        return "None"
+    return ", ".join(
+        lang_labels.get(l) or _format_lang_label(l) for l in sorted(selected_langs)
+    )
+
+
+def register_netflix_handlers(
     app: Client,
     premium_check=None,
     admin_ids=None,
@@ -334,17 +559,17 @@ def register_sonyliv_handlers(
     user_links=None,
     **kwargs,
 ):
-    """Register Netflix URL and download handlers (handler name kept for compatibility)."""
+    """Register Netflix URL and download handlers."""
     admin_ids = set(admin_ids or [])
     if isinstance(user_links, dict):
-        SONYLIV_USER_URLS.update(user_links)
+        NETFLIX_USER_URLS.update(user_links)
 
-    @app.on_callback_query(filters.regex(r"^sl_cancel_"))
-    async def cancel_sonyliv_task(client, callback_query: CallbackQuery):
+    @app.on_callback_query(filters.regex(r"^nf_cancel_"))
+    async def cancel_netflix_task(client, callback_query: CallbackQuery):
         uid = callback_query.from_user.id
         target_uid = int(callback_query.data.split("_")[2])
         if uid == target_uid or uid in admin_ids:
-            SONYLIV_CANCEL_REQUESTS.add(target_uid)
+            NETFLIX_CANCEL_REQUESTS.add(target_uid)
             await callback_query.answer("⚠️ Cancellation requested...", show_alert=True)
         else:
             await callback_query.answer("❌ Not authorized.", show_alert=True)
@@ -354,7 +579,7 @@ def register_sonyliv_handlers(
         & filters.regex(NETFLIX_URL_PATTERN)
         & ~filters.command(["start", "help", "settings", "cancel", "status"])
     )
-    async def handle_sonyliv_url(client, message):
+    async def handle_netflix_url(client, message):
         user_id = message.from_user.id
         url_match = re.search(NETFLIX_URL_PATTERN, message.text or "")
         if not url_match:
@@ -378,10 +603,15 @@ def register_sonyliv_handlers(
             norm_title = normalize_media_title(
                 info.get("title") or "Netflix Video", url=url, metadata=info
             )
-            SONYLIV_USER_URLS[user_id] = {
+            available_langs, lang_labels = extract_available_languages(info)
+            NETFLIX_USER_URLS[user_id] = {
                 "url": url,
                 "title": norm_title,
                 "info": info,
+                "available_langs": available_langs,
+                "lang_labels": lang_labels,
+                "selected_quality": None,
+                "selected_langs": set(),
             }
             await status_msg.edit_text(
                 f"🎬 <b>{html.escape(norm_title)}</b>\n\n👇 <b>Select quality:</b>",
@@ -394,19 +624,144 @@ def register_sonyliv_handlers(
                 parse_mode=ParseMode.HTML,
             )
 
-    @app.on_callback_query(filters.regex(r"^sl_dl\|"))
-    async def download_sonyliv_callback(client, callback_query: CallbackQuery):
+    @app.on_callback_query(filters.regex(r"^nf_q\|"))
+    async def select_netflix_quality(client, callback_query: CallbackQuery):
         user_id = callback_query.from_user.id
         quality = callback_query.data.split("|")[1]
-        data = SONYLIV_USER_URLS.get(user_id)
+        data = NETFLIX_USER_URLS.get(user_id)
         if not data:
             await callback_query.answer("❌ Link expired. Send the Netflix URL again.", show_alert=True)
             return
-        if user_id in SONYLIV_ACTIVE_TASKS and user_id not in admin_ids:
+
+        available_langs = data.get("available_langs") or ["default"]
+        lang_labels = data.get("lang_labels") or {}
+        data["selected_quality"] = quality
+        data["selected_langs"] = {available_langs[0]} if available_langs else set()
+
+        q_label = "Best Quality" if quality == "best" else f"{quality}p"
+        selected_text = _format_selected_summary(data["selected_langs"], lang_labels)
+
+        await callback_query.message.edit_text(
+            f"🎬 <b>{html.escape(data['title'])}</b>\n"
+            f"📊 Quality: <b>{html.escape(q_label)}</b>\n"
+            f"🗣 Selected: <b>{html.escape(selected_text)}</b>\n\n"
+            f"Tick languages for <b>Multi-Language</b> or tap <b>Only</b> for <b>Single Language</b>:",
+            reply_markup=_build_language_keyboard(available_langs, data["selected_langs"], lang_labels),
+            parse_mode=ParseMode.HTML,
+        )
+        await callback_query.answer()
+
+    @app.on_callback_query(filters.regex(r"^nf_back_q$"))
+    async def back_to_netflix_qualities(client, callback_query: CallbackQuery):
+        user_id = callback_query.from_user.id
+        data = NETFLIX_USER_URLS.get(user_id)
+        if not data:
+            await callback_query.answer("❌ Link expired. Send the Netflix URL again.", show_alert=True)
+            return
+        await callback_query.message.edit_text(
+            f"🎬 <b>{html.escape(data['title'])}</b>\n\n👇 <b>Select quality:</b>",
+            reply_markup=_build_quality_keyboard(),
+            parse_mode=ParseMode.HTML,
+        )
+        await callback_query.answer()
+
+    @app.on_callback_query(filters.regex(r"^nf_ltog\|"))
+    async def toggle_netflix_language(client, callback_query: CallbackQuery):
+        user_id = callback_query.from_user.id
+        lang = callback_query.data.split("|", 1)[1]
+        data = NETFLIX_USER_URLS.get(user_id)
+        if not data:
+            await callback_query.answer("❌ Link expired. Send the Netflix URL again.", show_alert=True)
+            return
+
+        selected = data.setdefault("selected_langs", set())
+        if lang in selected:
+            selected.remove(lang)
+        else:
+            selected.add(lang)
+
+        available_langs = data.get("available_langs") or ["default"]
+        lang_labels = data.get("lang_labels") or {}
+        q_label = "Best Quality" if data.get("selected_quality") == "best" else f"{data.get('selected_quality')}p"
+        selected_text = _format_selected_summary(selected, lang_labels)
+
+        await callback_query.message.edit_text(
+            f"🎬 <b>{html.escape(data['title'])}</b>\n"
+            f"📊 Quality: <b>{html.escape(q_label)}</b>\n"
+            f"🗣 Selected: <b>{html.escape(selected_text)}</b>\n\n"
+            f"Tick languages for <b>Multi-Language</b> or tap <b>Only</b> for <b>Single Language</b>:",
+            reply_markup=_build_language_keyboard(available_langs, selected, lang_labels),
+            parse_mode=ParseMode.HTML,
+        )
+        await callback_query.answer()
+
+    @app.on_callback_query(filters.regex(r"^nf_lall$"))
+    async def select_all_netflix_languages(client, callback_query: CallbackQuery):
+        user_id = callback_query.from_user.id
+        data = NETFLIX_USER_URLS.get(user_id)
+        if not data:
+            await callback_query.answer("❌ Link expired. Send the Netflix URL again.", show_alert=True)
+            return
+        available_langs = data.get("available_langs") or ["default"]
+        lang_labels = data.get("lang_labels") or {}
+        data["selected_langs"] = set(available_langs)
+        q_label = "Best Quality" if data.get("selected_quality") == "best" else f"{data.get('selected_quality')}p"
+        selected_text = _format_selected_summary(data["selected_langs"], lang_labels)
+
+        await callback_query.message.edit_text(
+            f"🎬 <b>{html.escape(data['title'])}</b>\n"
+            f"📊 Quality: <b>{html.escape(q_label)}</b>\n"
+            f"🗣 Selected: <b>{html.escape(selected_text)}</b>\n\n"
+            f"Tick languages for <b>Multi-Language</b> or tap <b>Only</b> for <b>Single Language</b>:",
+            reply_markup=_build_language_keyboard(available_langs, data["selected_langs"], lang_labels),
+            parse_mode=ParseMode.HTML,
+        )
+        await callback_query.answer("✅ All languages selected")
+
+    @app.on_callback_query(filters.regex(r"^nf_lclr$"))
+    async def clear_netflix_languages(client, callback_query: CallbackQuery):
+        user_id = callback_query.from_user.id
+        data = NETFLIX_USER_URLS.get(user_id)
+        if not data:
+            await callback_query.answer("❌ Link expired. Send the Netflix URL again.", show_alert=True)
+            return
+        available_langs = data.get("available_langs") or ["default"]
+        lang_labels = data.get("lang_labels") or {}
+        data["selected_langs"] = set()
+        q_label = "Best Quality" if data.get("selected_quality") == "best" else f"{data.get('selected_quality')}p"
+
+        await callback_query.message.edit_text(
+            f"🎬 <b>{html.escape(data['title'])}</b>\n"
+            f"📊 Quality: <b>{html.escape(q_label)}</b>\n"
+            f"🗣 Selected: <b>None</b>\n\n"
+            f"Tick languages for <b>Multi-Language</b> or tap <b>Only</b> for <b>Single Language</b>:",
+            reply_markup=_build_language_keyboard(available_langs, set(), lang_labels),
+            parse_mode=ParseMode.HTML,
+        )
+        await callback_query.answer("🔄 Selection cleared")
+
+    @app.on_callback_query(filters.regex(r"^(nf_ldone|nf_lsolo\|)"))
+    async def download_netflix_callback(client, callback_query: CallbackQuery):
+        user_id = callback_query.from_user.id
+        data = NETFLIX_USER_URLS.get(user_id)
+        if not data:
+            await callback_query.answer("❌ Link expired. Send the Netflix URL again.", show_alert=True)
+            return
+        if user_id in NETFLIX_ACTIVE_TASKS and user_id not in admin_ids:
             await callback_query.answer("⚠️ A Netflix task is already running.", show_alert=True)
             return
 
-        SONYLIV_ACTIVE_TASKS.add(user_id)
+        quality = data.get("selected_quality") or "best"
+        lang_labels = data.get("lang_labels") or {}
+        if callback_query.data.startswith("nf_lsolo|"):
+            solo_lang = callback_query.data.split("|", 1)[1]
+            chosen_langs = [solo_lang] if solo_lang != "default" else ["default"]
+        else:
+            chosen_langs = sorted(data.get("selected_langs") or [])
+            if not chosen_langs:
+                chosen_langs = ["default"]
+
+        NETFLIX_ACTIVE_TASKS.add(user_id)
         start_ts = time.time()
         url = data["url"]
         norm_title = data["title"]
@@ -423,15 +778,23 @@ def register_sonyliv_handlers(
         except Exception:
             pass
 
+        lang_summary = (
+            "Default"
+            if chosen_langs == ["default"]
+            else ", ".join(l.upper() for l in chosen_langs)
+        )
         status_msg = await client.send_message(
             chat_id=callback_query.message.chat.id,
-            text=f"⏳ Downloading Netflix ({html.escape(str(quality))})...",
+            text=(
+                f"⏳ Downloading Netflix ({html.escape(str(quality))}) "
+                f"[{html.escape(lang_summary)}]..."
+            ),
             parse_mode=ParseMode.HTML,
         )
 
         try:
             opts = {
-                "format": build_sonyliv_format_string(quality),
+                "format": build_netflix_format_string(quality, chosen_langs),
                 "outtmpl": outtmpl_path,
                 "noplaylist": False,
                 "nocheckcertificate": True,
@@ -463,7 +826,9 @@ def register_sonyliv_handlers(
                 url=url,
                 metadata=active_info or info_meta,
             )
-            styled_name = generate_stylish_filename(final_title, quality, extension=ext, url=url)
+            styled_name = generate_stylish_filename(
+                final_title, quality, extension=ext, url=url, languages=chosen_langs
+            )
             final_path = os.path.join(work_dir, styled_name)
             if os.path.abspath(downloaded_file) != os.path.abspath(final_path):
                 if os.path.exists(final_path):
@@ -473,7 +838,15 @@ def register_sonyliv_handlers(
 
             size_bytes = os.path.getsize(file_path)
             elapsed = time.time() - start_ts
-            caption = build_full_caption(final_title, str(quality), size_bytes, elapsed, url)
+            caption = build_full_caption(
+                final_title,
+                str(quality),
+                size_bytes,
+                elapsed,
+                url,
+                languages=chosen_langs,
+                lang_labels=lang_labels,
+            )
 
             await status_msg.edit_text(
                 f"⬆️ Uploading to Telegram ({format_size(size_bytes)})...",
@@ -514,6 +887,6 @@ def register_sonyliv_handlers(
             except Exception:
                 pass
         finally:
-            SONYLIV_ACTIVE_TASKS.discard(user_id)
-            SONYLIV_CANCEL_REQUESTS.discard(user_id)
+            NETFLIX_ACTIVE_TASKS.discard(user_id)
+            NETFLIX_CANCEL_REQUESTS.discard(user_id)
             _cleanup_dir(work_dir)
