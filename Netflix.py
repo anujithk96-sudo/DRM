@@ -206,17 +206,15 @@ def extract_available_languages(info: dict) -> tuple[list, dict]:
     return langs, tags
 
 
-def _build_language_prompt_text(available_langs: list, lang_tags: dict, selected_qualities: list = None) -> str:
+def _build_language_prompt_text(title: str, available_langs: list, lang_tags: dict) -> str:
     lang_tags = lang_tags or {}
     lang_list_str = ", ".join(
         lang_tags.get(l) or _lang_short_tag(l) for l in available_langs
     )
-    q_list = selected_qualities or ["best"]
-    q_str = ", ".join("Best" if str(q) == "best" else f"{q}p" for q in q_list)
     return (
+        f"🎬 <b>{html.escape(title)}</b>\n\n"
         f"✅ <b>Auto-detected Audio Languages:</b>\n"
-        f"{html.escape(lang_list_str)}\n"
-        f"📊 <b>Selected Quality:</b> {html.escape(q_str)}\n\n"
+        f"{html.escape(lang_list_str)}\n\n"
         f"👇 <b>Select your preferred audio:</b>"
     )
 
@@ -519,26 +517,6 @@ def _cleanup_dir(dir_path: str):
         pass
 
 
-def _build_quality_keyboard(selected_qualities: set = None):
-    selected_qualities = selected_qualities or set()
-    rows = []
-    for i in range(0, len(NETFLIX_QUALITIES), 2):
-        pair = NETFLIX_QUALITIES[i : i + 2]
-        row = []
-        for q in pair:
-            q_str = str(q)
-            mark = "☑️" if q_str in selected_qualities else "⬜"
-            row.append(InlineKeyboardButton(f"{mark} {q}p", callback_data=f"nf_qtog|{q_str}"))
-        rows.append(row)
-
-    best_mark = "☑️" if "best" in selected_qualities else "⬜"
-    rows.append([
-        InlineKeyboardButton(f"{best_mark} Best Quality", callback_data="nf_qtog|best"),
-        InlineKeyboardButton("➡️ Next (Audio)", callback_data="nf_qnext"),
-    ])
-    return InlineKeyboardMarkup(rows)
-
-
 def _build_language_keyboard(available_langs: list, selected_langs: set, lang_tags: dict = None):
     """Build ordered language buttons one below another."""
     lang_tags = lang_tags or {}
@@ -556,9 +534,6 @@ def _build_language_keyboard(available_langs: list, selected_langs: set, lang_ta
     ])
     rows.append([
         InlineKeyboardButton("🌐 Download All Audio (Multi-Audio)", callback_data="nf_lall_dl")
-    ])
-    rows.append([
-        InlineKeyboardButton("⬅️ Back to Quality", callback_data="nf_back_q")
     ])
     return InlineKeyboardMarkup(rows)
 
@@ -618,18 +593,19 @@ def register_netflix_handlers(
                 info.get("title") or "Netflix Video", url=url, metadata=info
             )
             available_langs, lang_tags = extract_available_languages(info)
+            selected_default = {available_langs[0]} if available_langs else set()
             NETFLIX_USER_URLS[user_id] = {
                 "url": url,
                 "title": norm_title,
                 "info": info,
                 "available_langs": available_langs,
                 "lang_tags": lang_tags,
-                "selected_qualities": {"best"},
-                "selected_langs": {available_langs[0]} if available_langs else set(),
+                "selected_quality": "best",
+                "selected_langs": selected_default,
             }
             await status_msg.edit_text(
-                f"🎬 <b>{html.escape(norm_title)}</b>\n\n👇 <b>Select quality (tick one or more):</b>",
-                reply_markup=_build_quality_keyboard({"best"}),
+                _build_language_prompt_text(norm_title, available_langs, lang_tags),
+                reply_markup=_build_language_keyboard(available_langs, selected_default, lang_tags),
                 parse_mode=ParseMode.HTML,
             )
         except Exception as exc:
@@ -637,70 +613,6 @@ def register_netflix_handlers(
                 f"❌ Could not fetch Netflix info: <code>{html.escape(clean_ansi(exc)[:500])}</code>",
                 parse_mode=ParseMode.HTML,
             )
-
-    @app.on_callback_query(filters.regex(r"^nf_qtog\|"))
-    async def toggle_netflix_quality(client, callback_query: CallbackQuery):
-        user_id = callback_query.from_user.id
-        q_val = callback_query.data.split("|", 1)[1]
-        data = NETFLIX_USER_URLS.get(user_id)
-        if not data:
-            await callback_query.answer("❌ Link expired. Send the Netflix URL again.", show_alert=True)
-            return
-
-        selected_q = data.setdefault("selected_qualities", set())
-        if q_val in selected_q:
-            selected_q.remove(q_val)
-        else:
-            selected_q.add(q_val)
-
-        await callback_query.message.edit_text(
-            f"🎬 <b>{html.escape(data['title'])}</b>\n\n👇 <b>Select quality (tick one or more):</b>",
-            reply_markup=_build_quality_keyboard(selected_q),
-            parse_mode=ParseMode.HTML,
-        )
-        await callback_query.answer()
-
-    @app.on_callback_query(filters.regex(r"^nf_qnext$"))
-    async def select_netflix_quality_next(client, callback_query: CallbackQuery):
-        user_id = callback_query.from_user.id
-        data = NETFLIX_USER_URLS.get(user_id)
-        if not data:
-            await callback_query.answer("❌ Link expired. Send the Netflix URL again.", show_alert=True)
-            return
-
-        available_langs = data.get("available_langs") or ["default"]
-        lang_tags = data.get("lang_tags") or {}
-        ordered_q = [str(q) for q in NETFLIX_QUALITIES if str(q) in (data.get("selected_qualities") or set())]
-        if "best" in (data.get("selected_qualities") or set()):
-            ordered_q.append("best")
-        if not ordered_q:
-            ordered_q = ["best"]
-        data["ordered_qualities"] = ordered_q
-
-        if not data.get("selected_langs"):
-            data["selected_langs"] = {available_langs[0]}
-
-        await callback_query.message.edit_text(
-            _build_language_prompt_text(available_langs, lang_tags, ordered_q),
-            reply_markup=_build_language_keyboard(available_langs, data["selected_langs"], lang_tags),
-            parse_mode=ParseMode.HTML,
-        )
-        await callback_query.answer()
-
-    @app.on_callback_query(filters.regex(r"^nf_back_q$"))
-    async def back_to_netflix_qualities(client, callback_query: CallbackQuery):
-        user_id = callback_query.from_user.id
-        data = NETFLIX_USER_URLS.get(user_id)
-        if not data:
-            await callback_query.answer("❌ Link expired. Send the Netflix URL again.", show_alert=True)
-            return
-        selected_q = data.get("selected_qualities") or {"best"}
-        await callback_query.message.edit_text(
-            f"🎬 <b>{html.escape(data['title'])}</b>\n\n👇 <b>Select quality (tick one or more):</b>",
-            reply_markup=_build_quality_keyboard(selected_q),
-            parse_mode=ParseMode.HTML,
-        )
-        await callback_query.answer()
 
     @app.on_callback_query(filters.regex(r"^nf_ltog\|"))
     async def toggle_netflix_language(client, callback_query: CallbackQuery):
@@ -719,10 +631,9 @@ def register_netflix_handlers(
 
         available_langs = data.get("available_langs") or ["default"]
         lang_tags = data.get("lang_tags") or {}
-        ordered_q = data.get("ordered_qualities") or ["best"]
 
         await callback_query.message.edit_text(
-            _build_language_prompt_text(available_langs, lang_tags, ordered_q),
+            _build_language_prompt_text(data["title"], available_langs, lang_tags),
             reply_markup=_build_language_keyboard(available_langs, selected, lang_tags),
             parse_mode=ParseMode.HTML,
         )
@@ -739,15 +650,7 @@ def register_netflix_handlers(
             await callback_query.answer("⚠️ A Netflix task is already running.", show_alert=True)
             return
 
-        ordered_q = data.get("ordered_qualities")
-        if not ordered_q:
-            q_set = data.get("selected_qualities") or {"best"}
-            ordered_q = [str(q) for q in NETFLIX_QUALITIES if str(q) in q_set]
-            if "best" in q_set:
-                ordered_q.append("best")
-            if not ordered_q:
-                ordered_q = ["best"]
-
+        quality = data.get("selected_quality") or "best"
         available_langs = data.get("available_langs") or ["default"]
         lang_tags = data.get("lang_tags") or {}
         download_all_audio = callback_query.data == "nf_lall_dl"
@@ -760,6 +663,7 @@ def register_netflix_handlers(
                 chosen_langs = ["default"]
 
         NETFLIX_ACTIVE_TASKS.add(user_id)
+        start_ts = time.time()
         url = data["url"]
         norm_title = data["title"]
         info_meta = data.get("info") or {}
@@ -768,6 +672,7 @@ def register_netflix_handlers(
         work_dir = os.path.join("downloads", f"nf_{task_id}")
         os.makedirs(work_dir, exist_ok=True)
         outtmpl_path = os.path.join(work_dir, "%(autonumber)s_%(id)s.%(ext)s")
+        file_path = None
 
         try:
             await callback_query.message.delete()
@@ -785,7 +690,7 @@ def register_netflix_handlers(
         status_msg = await client.send_message(
             chat_id=callback_query.message.chat.id,
             text=(
-                f"⏳ Starting Netflix download ({len(ordered_q)} quality) "
+                f"⏳ Downloading Netflix ({html.escape(str(quality))}) "
                 f"[{html.escape(lang_summary)}]..."
             ),
             reply_markup=cancel_keyboard,
@@ -793,122 +698,104 @@ def register_netflix_handlers(
         )
 
         try:
-            total_q = len(ordered_q)
-            for idx, quality in enumerate(ordered_q, start=1):
+            opts = {
+                "format": build_netflix_format_string(quality, chosen_langs, all_audio=download_all_audio),
+                "outtmpl": outtmpl_path,
+                "noplaylist": False,
+                "nocheckcertificate": True,
+                "merge_output_format": "mp4",
+                "retries": 5,
+                "fragment_retries": 5,
+                "progress_hooks": [lambda _d: _raise_if_netflix_cancelled(user_id)],
+                "postprocessor_hooks": [lambda _d: _raise_if_netflix_cancelled(user_id)],
+            }
+
+            def run_dl():
                 _raise_if_netflix_cancelled(user_id)
-                start_ts = time.time()
-                q_disp = "Best" if str(quality) == "best" else f"{quality}p"
+                with yt_dlp.YoutubeDL(opts) as ydl:
+                    inf = ydl.extract_info(url, download=True)
+                    resolved = _resolve_downloaded_file(ydl, inf, work_dir, outtmpl_path)
+                    return resolved, inf
 
-                await status_msg.edit_text(
-                    f"⏳ Downloading Netflix [{idx}/{total_q}] ({html.escape(q_disp)}) "
-                    f"[{html.escape(lang_summary)}]...",
-                    reply_markup=cancel_keyboard,
-                    parse_mode=ParseMode.HTML,
-                )
-
-                opts = {
-                    "format": build_netflix_format_string(quality, chosen_langs, all_audio=download_all_audio),
-                    "outtmpl": outtmpl_path,
-                    "noplaylist": False,
-                    "nocheckcertificate": True,
-                    "merge_output_format": "mp4",
-                    "retries": 5,
-                    "fragment_retries": 5,
-                    "progress_hooks": [lambda _d: _raise_if_netflix_cancelled(user_id)],
-                    "postprocessor_hooks": [lambda _d: _raise_if_netflix_cancelled(user_id)],
-                }
-
-                def run_dl():
-                    _raise_if_netflix_cancelled(user_id)
-                    with yt_dlp.YoutubeDL(opts) as ydl:
-                        inf = ydl.extract_info(url, download=True)
-                        resolved = _resolve_downloaded_file(ydl, inf, work_dir, outtmpl_path)
-                        return resolved, inf
-
-                download_worker = asyncio.create_task(asyncio.to_thread(run_dl))
-                while not download_worker.done():
-                    _raise_if_netflix_cancelled(user_id)
-                    await asyncio.sleep(0.2)
-                downloaded_file, dl_info = await download_worker
+            download_worker = asyncio.create_task(asyncio.to_thread(run_dl))
+            while not download_worker.done():
                 _raise_if_netflix_cancelled(user_id)
-                if not downloaded_file or not os.path.exists(downloaded_file):
-                    raise RuntimeError("Downloaded file not found.")
+                await asyncio.sleep(0.2)
+            downloaded_file, dl_info = await download_worker
+            _raise_if_netflix_cancelled(user_id)
+            if not downloaded_file or not os.path.exists(downloaded_file):
+                raise RuntimeError("Downloaded file not found.")
 
-                ext = os.path.splitext(downloaded_file)[1].lstrip(".") or "mp4"
-                active_info = dl_info
-                if isinstance(dl_info, dict) and isinstance(dl_info.get("entries"), list) and dl_info["entries"]:
-                    for ent in dl_info["entries"]:
-                        if isinstance(ent, dict) and ent.get("title"):
-                            active_info = ent
-                            break
+            ext = os.path.splitext(downloaded_file)[1].lstrip(".") or "mp4"
+            active_info = dl_info
+            if isinstance(dl_info, dict) and isinstance(dl_info.get("entries"), list) and dl_info["entries"]:
+                for ent in dl_info["entries"]:
+                    if isinstance(ent, dict) and ent.get("title"):
+                        active_info = ent
+                        break
 
-                final_title = normalize_media_title(
-                    (active_info or {}).get("title") or norm_title,
-                    url=url,
-                    metadata=active_info or info_meta,
-                )
-                styled_name = generate_stylish_filename(
-                    final_title, quality, extension=ext, url=url, languages=chosen_langs
-                )
-                final_path = os.path.join(work_dir, styled_name)
-                if os.path.abspath(downloaded_file) != os.path.abspath(final_path):
-                    if os.path.exists(final_path):
-                        os.remove(final_path)
-                    os.rename(downloaded_file, final_path)
-
-                size_bytes = os.path.getsize(final_path)
-                elapsed = time.time() - start_ts
-                caption = build_full_caption(
-                    final_title,
-                    q_disp,
-                    size_bytes,
-                    elapsed,
-                    url,
-                    languages=chosen_langs,
-                    lang_tags=lang_tags,
-                )
-
-                _raise_if_netflix_cancelled(user_id)
-                await status_msg.edit_text(
-                    f"⬆️ Uploading [{idx}/{total_q}] ({html.escape(q_disp)}) to Telegram ({format_size(size_bytes)})...",
-                    reply_markup=cancel_keyboard,
-                    parse_mode=ParseMode.HTML,
-                )
-
-                def netflix_upload_progress(current, total):
-                    _raise_if_netflix_cancelled(user_id)
-
-                try:
-                    sent_msg = await client.send_video(
-                        chat_id=callback_query.message.chat.id,
-                        video=final_path,
-                        file_name=styled_name,
-                        caption=caption,
-                        supports_streaming=True,
-                        progress=netflix_upload_progress,
-                    )
-                except Exception:
-                    _raise_if_netflix_cancelled(user_id)
-                    sent_msg = await client.send_document(
-                        chat_id=callback_query.message.chat.id,
-                        document=final_path,
-                        file_name=styled_name,
-                        caption=caption,
-                        progress=netflix_upload_progress,
-                    )
-                _raise_if_netflix_cancelled(user_id)
-
-                if sent_msg and database_channel_id:
-                    try:
-                        await sent_msg.copy(chat_id=database_channel_id)
-                    except Exception:
-                        logger.exception("NETFLIX: failed to copy to database channel")
-
-                try:
+            final_title = normalize_media_title(
+                (active_info or {}).get("title") or norm_title,
+                url=url,
+                metadata=active_info or info_meta,
+            )
+            styled_name = generate_stylish_filename(
+                final_title, quality, extension=ext, url=url, languages=chosen_langs
+            )
+            final_path = os.path.join(work_dir, styled_name)
+            if os.path.abspath(downloaded_file) != os.path.abspath(final_path):
+                if os.path.exists(final_path):
                     os.remove(final_path)
-                except OSError:
-                    pass
+                os.rename(downloaded_file, final_path)
+            file_path = final_path
 
+            size_bytes = os.path.getsize(file_path)
+            elapsed = time.time() - start_ts
+            caption = build_full_caption(
+                final_title,
+                str(quality),
+                size_bytes,
+                elapsed,
+                url,
+                languages=chosen_langs,
+                lang_labels=lang_tags,
+            )
+
+            _raise_if_netflix_cancelled(user_id)
+            await status_msg.edit_text(
+                f"⬆️ Uploading to Telegram ({format_size(size_bytes)})...",
+                reply_markup=cancel_keyboard,
+                parse_mode=ParseMode.HTML,
+            )
+
+            def netflix_upload_progress(current, total):
+                _raise_if_netflix_cancelled(user_id)
+
+            try:
+                sent_msg = await client.send_video(
+                    chat_id=callback_query.message.chat.id,
+                    video=file_path,
+                    file_name=styled_name,
+                    caption=caption,
+                    supports_streaming=True,
+                    progress=netflix_upload_progress,
+                )
+            except Exception:
+                _raise_if_netflix_cancelled(user_id)
+                sent_msg = await client.send_document(
+                    chat_id=callback_query.message.chat.id,
+                    document=file_path,
+                    file_name=styled_name,
+                    caption=caption,
+                    progress=netflix_upload_progress,
+                )
+            _raise_if_netflix_cancelled(user_id)
+
+            if sent_msg and database_channel_id:
+                try:
+                    await sent_msg.copy(chat_id=database_channel_id)
+                except Exception:
+                    logger.exception("NETFLIX: failed to copy to database channel")
             try:
                 await status_msg.delete()
             except Exception:
