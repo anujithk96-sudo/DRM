@@ -193,7 +193,6 @@ v_info = VideoInfo(
     width=int(info.get("width") or 1920),
     height=int(info.get("height") or 1080),
 )
-return v_info, None
 
 
 ext = os.path.splitext(result.file_path)[1].lstrip(".") or "mp4"
