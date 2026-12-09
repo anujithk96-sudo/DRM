@@ -206,13 +206,12 @@ def extract_available_languages(info: dict) -> tuple[list, dict]:
     return langs, tags
 
 
-def _build_language_prompt_text(title: str, available_langs: list, lang_tags: dict) -> str:
+def _build_language_prompt_text(available_langs: list, lang_tags: dict) -> str:
     lang_tags = lang_tags or {}
     lang_list_str = ", ".join(
         lang_tags.get(l) or _lang_short_tag(l) for l in available_langs
     )
     return (
-        f"🎬 <b>{html.escape(title)}</b>\n\n"
         f"✅ <b>Auto-detected Audio Languages:</b>\n"
         f"{html.escape(lang_list_str)}\n\n"
         f"👇 <b>Select your preferred audio:</b>"
@@ -517,6 +516,18 @@ def _cleanup_dir(dir_path: str):
         pass
 
 
+def _build_quality_keyboard():
+    rows = []
+    for i in range(0, len(NETFLIX_QUALITIES), 2):
+        pair = NETFLIX_QUALITIES[i : i + 2]
+        rows.append([
+            InlineKeyboardButton(f"📹 {q}p", callback_data=f"nf_q|{q}")
+            for q in pair
+        ])
+    rows.append([InlineKeyboardButton("🎬 Best Quality", callback_data="nf_q|best")])
+    return InlineKeyboardMarkup(rows)
+
+
 def _build_language_keyboard(available_langs: list, selected_langs: set, lang_tags: dict = None):
     """Build ordered language buttons one below another."""
     lang_tags = lang_tags or {}
@@ -534,6 +545,9 @@ def _build_language_keyboard(available_langs: list, selected_langs: set, lang_ta
     ])
     rows.append([
         InlineKeyboardButton("🌐 Download All Audio (Multi-Audio)", callback_data="nf_lall_dl")
+    ])
+    rows.append([
+        InlineKeyboardButton("⬅️ Back to Quality", callback_data="nf_back_q")
     ])
     return InlineKeyboardMarkup(rows)
 
@@ -593,19 +607,18 @@ def register_netflix_handlers(
                 info.get("title") or "Netflix Video", url=url, metadata=info
             )
             available_langs, lang_tags = extract_available_languages(info)
-            selected_default = {available_langs[0]} if available_langs else set()
             NETFLIX_USER_URLS[user_id] = {
                 "url": url,
                 "title": norm_title,
                 "info": info,
                 "available_langs": available_langs,
                 "lang_tags": lang_tags,
-                "selected_quality": "best",
-                "selected_langs": selected_default,
+                "selected_quality": None,
+                "selected_langs": {available_langs[0]} if available_langs else set(),
             }
             await status_msg.edit_text(
-                _build_language_prompt_text(norm_title, available_langs, lang_tags),
-                reply_markup=_build_language_keyboard(available_langs, selected_default, lang_tags),
+                f"🎬 <b>{html.escape(norm_title)}</b>\n\n👇 <b>Select quality:</b>",
+                reply_markup=_build_quality_keyboard(),
                 parse_mode=ParseMode.HTML,
             )
         except Exception as exc:
@@ -613,6 +626,42 @@ def register_netflix_handlers(
                 f"❌ Could not fetch Netflix info: <code>{html.escape(clean_ansi(exc)[:500])}</code>",
                 parse_mode=ParseMode.HTML,
             )
+
+    @app.on_callback_query(filters.regex(r"^nf_q\|"))
+    async def select_netflix_quality(client, callback_query: CallbackQuery):
+        user_id = callback_query.from_user.id
+        quality = callback_query.data.split("|")[1]
+        data = NETFLIX_USER_URLS.get(user_id)
+        if not data:
+            await callback_query.answer("❌ Link expired. Send the Netflix URL again.", show_alert=True)
+            return
+
+        available_langs = data.get("available_langs") or ["default"]
+        lang_tags = data.get("lang_tags") or {}
+        data["selected_quality"] = quality
+        if not data.get("selected_langs"):
+            data["selected_langs"] = {available_langs[0]}
+
+        await callback_query.message.edit_text(
+            _build_language_prompt_text(available_langs, lang_tags),
+            reply_markup=_build_language_keyboard(available_langs, data["selected_langs"], lang_tags),
+            parse_mode=ParseMode.HTML,
+        )
+        await callback_query.answer()
+
+    @app.on_callback_query(filters.regex(r"^nf_back_q$"))
+    async def back_to_netflix_qualities(client, callback_query: CallbackQuery):
+        user_id = callback_query.from_user.id
+        data = NETFLIX_USER_URLS.get(user_id)
+        if not data:
+            await callback_query.answer("❌ Link expired. Send the Netflix URL again.", show_alert=True)
+            return
+        await callback_query.message.edit_text(
+            f"🎬 <b>{html.escape(data['title'])}</b>\n\n👇 <b>Select quality:</b>",
+            reply_markup=_build_quality_keyboard(),
+            parse_mode=ParseMode.HTML,
+        )
+        await callback_query.answer()
 
     @app.on_callback_query(filters.regex(r"^nf_ltog\|"))
     async def toggle_netflix_language(client, callback_query: CallbackQuery):
@@ -633,7 +682,7 @@ def register_netflix_handlers(
         lang_tags = data.get("lang_tags") or {}
 
         await callback_query.message.edit_text(
-            _build_language_prompt_text(data["title"], available_langs, lang_tags),
+            _build_language_prompt_text(available_langs, lang_tags),
             reply_markup=_build_language_keyboard(available_langs, selected, lang_tags),
             parse_mode=ParseMode.HTML,
         )
