@@ -16,7 +16,7 @@ logger = logging.getLogger(__name__)
 SONYLIV_USER_URLS = {}
 SONYLIV_CANCEL_REQUESTS = set()
 SONYLIV_ACTIVE_TASKS = set()
-SONYLIV_QUALITIES = [360, 480, 720, 1080]
+SONYLIV_QUALITIES = [280, 360, 480, 540, 720, 1080]
 ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*m")
 
 NETFLIX_URL_PATTERN = r"https?://(?:[a-zA-Z0-9-]+\.)*netflix\.com[^\s]*"
@@ -44,6 +44,21 @@ def format_duration(seconds: int) -> str:
     if hours:
         return f"{hours:02d}:{mins:02d}:{secs:02d}"
     return f"{mins:02d}:{secs:02d}"
+
+
+def format_bitrate(bytes_per_sec: float) -> str:
+    bps = max(0.0, float(bytes_per_sec or 0.0))
+    mbps = (bps * 8) / 1_000_000
+    if mbps >= 1.0:
+        return f"{mbps:.2f} Mbps ({format_size(int(bps))}/s)"
+    kbps = (bps * 8) / 1_000
+    return f"{kbps:.0f} kbps ({format_size(int(bps))}/s)"
+
+
+def build_progress_bar(pct: float, length: int = 12) -> str:
+    pct = max(0.0, min(100.0, float(pct or 0.0)))
+    filled = int(round((pct / 100.0) * length))
+    return "█" * filled + "░" * (length - filled)
 
 
 def is_sonyliv_url(url: str) -> bool:
@@ -90,7 +105,7 @@ def parse_episode_details(title: str):
 
 
 def normalize_media_title(title: str, url: str = "", metadata: dict = None) -> str:
-    """Build a stable Series SxxExx Episode Title from extractor metadata and Netflix URLs."""
+    """Build a stable Series SxxExx Episode Title from extractor metadata and Netflix URL slugs."""
     metadata = metadata or {}
     raw_title = str(title or metadata.get("title") or "Video").strip()
     series = (
@@ -149,10 +164,10 @@ def generate_stylish_filename(title: str, resolution: str, extension: str = "mp4
     res = str(resolution or "best")
     if res == "best":
         res = "1080p"
-    if res == "audio":
-        res = "AUDIO"
+    if res in ("audio", "mp3"):
+        res = "MP3.AUDIO"
     source = get_source_tag(url)
-    codec = "AAC" if res == "AUDIO" else "AAC2.0.H.264"
+    codec = "MP3" if res == "MP3.AUDIO" else "AAC2.0.H.264"
     ext = (extension or "mp4").lstrip(".")
 
     if source == "NETFLIX":
@@ -219,6 +234,8 @@ def build_full_caption(title: str, quality: str, size: int, elapsed: float, url:
 def build_sonyliv_format_string(quality: str) -> str:
     """Fallback format selector so yt-dlp does not fail when a specific format is absent."""
     q = str(quality or "best").strip().lower().rstrip("p")
+    if q in ("mp3", "audio"):
+        return "bestaudio/best"
     if q.isdigit():
         h = int(q)
         return f"bestvideo[height<={h}]+bestaudio/best[height<={h}]/bestvideo+bestaudio/best"
@@ -235,7 +252,7 @@ def _resolve_downloaded_file(ydl, info, outtmpl_path):
     if candidate and os.path.exists(candidate):
         return candidate
     stem = os.path.splitext(candidate or outtmpl_path)[0]
-    for ext in (".mp4", ".mkv", ".webm", ".mov", ".m4a", ".mp3"):
+    for ext in (".mp3", ".mp4", ".mkv", ".webm", ".mov", ".m4a", ".opus"):
         if os.path.exists(stem + ext):
             return stem + ext
     return candidate
@@ -249,7 +266,10 @@ def _build_quality_keyboard():
             InlineKeyboardButton(f"📹 {q}p", callback_data=f"sl_dl|{q}")
             for q in pair
         ])
-    rows.append([InlineKeyboardButton("🎬 Best Quality", callback_data="sl_dl|best")])
+    rows.append([
+        InlineKeyboardButton("🎵 MP3 Audio", callback_data="sl_dl|mp3"),
+        InlineKeyboardButton("🎬 Best Quality", callback_data="sl_dl|best"),
+    ])
     return InlineKeyboardMarkup(rows)
 
 
@@ -343,25 +363,99 @@ def register_sonyliv_handlers(
         os.makedirs("downloads", exist_ok=True)
         outtmpl_path = "downloads/%(title)s.%(ext)s"
         file_path = None
+        loop = asyncio.get_running_loop()
 
         try:
             await callback_query.message.delete()
         except Exception:
             pass
 
+        quality_label = "MP3 Audio" if str(quality).lower() in ("mp3", "audio") else str(quality)
         status_msg = await client.send_message(
             chat_id=callback_query.message.chat.id,
-            text=f"⏳ Downloading Netflix ({html.escape(str(quality))})...",
+            text=f"⏳ Starting Netflix download ({html.escape(quality_label)})...",
             parse_mode=ParseMode.HTML,
         )
 
+        last_edit_ts = [0.0]
+
+        async def _safe_edit(text_val: str):
+            try:
+                await status_msg.edit_text(text_val, parse_mode=ParseMode.HTML)
+            except Exception:
+                pass
+
+        def _dl_progress_hook(d: dict):
+            if user_id in SONYLIV_CANCEL_REQUESTS:
+                raise RuntimeError("Download cancelled by user.")
+            status = d.get("status")
+            now = time.time()
+            if status == "downloading":
+                if now - last_edit_ts[0] < 2.0:
+                    return
+                last_edit_ts[0] = now
+                downloaded = d.get("downloaded_bytes") or 0
+                total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
+                speed = d.get("speed") or 0.0
+                eta = d.get("eta")
+                pct = (downloaded / total * 100.0) if total > 0 else 0.0
+                bar = build_progress_bar(pct)
+                eta_str = format_duration(int(eta)) if eta is not None else "N/A"
+                msg_text = (
+                    f"⬇️ <b>Downloading Netflix ({html.escape(quality_label)})...</b>\n"
+                    f"<code>[{bar}] {pct:.1f}%</code>\n"
+                    f"📦 <b>Size:</b> {format_size(downloaded)} / {format_size(total) if total else 'Unknown'}\n"
+                    f"🚀 <b>Bitrate / Speed:</b> {html.escape(format_bitrate(speed))}\n"
+                    f"⏳ <b>ETA:</b> {eta_str}"
+                )
+                asyncio.run_coroutine_threadsafe(_safe_edit(msg_text), loop)
+            elif status == "finished":
+                msg_text = (
+                    f"⚙️ <b>Processing downloaded file ({html.escape(quality_label)})...</b>\n"
+                    f"<code>[████████████] 100.0%</code>"
+                )
+                asyncio.run_coroutine_threadsafe(_safe_edit(msg_text), loop)
+
+        up_state = {"last_ts": 0.0, "last_bytes": 0}
+
+        async def _upload_progress(current: int, total: int):
+            if user_id in SONYLIV_CANCEL_REQUESTS:
+                raise RuntimeError("Upload cancelled by user.")
+            now = time.time()
+            if now - up_state["last_ts"] < 2.0 and current < total:
+                return
+            dt = max(0.001, now - up_state["last_ts"]) if up_state["last_ts"] else max(0.001, now - start_ts)
+            delta_bytes = max(0, current - up_state["last_bytes"]) if up_state["last_ts"] else current
+            speed = delta_bytes / dt
+            up_state["last_ts"] = now
+            up_state["last_bytes"] = current
+            pct = (current / total * 100.0) if total > 0 else 0.0
+            bar = build_progress_bar(pct)
+            msg_text = (
+                f"⬆️ <b>Uploading to Telegram ({html.escape(quality_label)})...</b>\n"
+                f"<code>[{bar}] {pct:.1f}%</code>\n"
+                f"📦 <b>Uploaded:</b> {format_size(current)} / {format_size(total) if total else 'Unknown'}\n"
+                f"📡 <b>Upload Bitrate / Speed:</b> {html.escape(format_bitrate(speed))}"
+            )
+            await _safe_edit(msg_text)
+
         try:
+            is_audio = str(quality).lower() in ("mp3", "audio")
             opts = {
                 "format": build_sonyliv_format_string(quality),
                 "outtmpl": outtmpl_path,
                 "noplaylist": True,
                 "nocheckcertificate": True,
+                "progress_hooks": [_dl_progress_hook],
             }
+            if is_audio:
+                opts["postprocessors"] = [
+                    {
+                        "key": "FFmpegExtractAudio",
+                        "preferredcodec": "mp3",
+                        "preferredquality": "192",
+                    }
+                ]
 
             def run_dl():
                 with yt_dlp.YoutubeDL(opts) as ydl:
@@ -372,7 +466,7 @@ def register_sonyliv_handlers(
             if not downloaded_file or not os.path.exists(downloaded_file):
                 raise RuntimeError("Downloaded file not found.")
 
-            ext = os.path.splitext(downloaded_file)[1].lstrip(".") or "mp4"
+            ext = os.path.splitext(downloaded_file)[1].lstrip(".") or ("mp3" if is_audio else "mp4")
             final_title = normalize_media_title(
                 (dl_info or {}).get("title") or norm_title,
                 url=url,
@@ -388,14 +482,24 @@ def register_sonyliv_handlers(
 
             size_bytes = os.path.getsize(file_path)
             elapsed = time.time() - start_ts
-            caption = build_full_caption(final_title, str(quality), size_bytes, elapsed, url)
+            caption = build_full_caption(final_title, quality_label, size_bytes, elapsed, url)
 
-            sent_msg = await client.send_video(
-                chat_id=callback_query.message.chat.id,
-                video=file_path,
-                file_name=styled_name,
-                caption=caption,
-            )
+            if is_audio:
+                sent_msg = await client.send_audio(
+                    chat_id=callback_query.message.chat.id,
+                    audio=file_path,
+                    file_name=styled_name,
+                    caption=caption,
+                    progress=_upload_progress,
+                )
+            else:
+                sent_msg = await client.send_video(
+                    chat_id=callback_query.message.chat.id,
+                    video=file_path,
+                    file_name=styled_name,
+                    caption=caption,
+                    progress=_upload_progress,
+                )
             if sent_msg and database_channel_id:
                 try:
                     await sent_msg.copy(chat_id=database_channel_id)
