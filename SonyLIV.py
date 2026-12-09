@@ -4,7 +4,6 @@ import logging
 import os
 import re
 import time
-import uuid
 from urllib.parse import urlparse
 
 import yt_dlp
@@ -142,9 +141,9 @@ def normalize_media_title(title: str, url: str = "", metadata: dict = None) -> s
 
 
 def generate_stylish_filename(title: str, resolution: str, extension: str = "mp4", url: str = "") -> str:
-    """Build a release-style filename for ETV Win videos."""
+    """Build a release-style filename while preserving real ETV Win episode/promo titles."""
     def clean(value):
-        value = re.sub(r"[\s\-_.,():'\[\]|/\\]+", ".", str(value or "Unknown"))
+        value = re.sub(r"[\s\-_.,():'\[\]]+", ".", str(value or "Unknown"))
         return re.sub(r"[^A-Za-z0-9.]+", ".", value).strip(".") or "Unknown"
 
     res = str(resolution or "best")
@@ -198,7 +197,7 @@ def build_full_caption(title: str, quality: str, size: int, elapsed: float, url:
 
         return (
             f"🎬 **Title:** {raw_title}\n"
-            f"🎞 **Type:** Episode / Clip\n"
+            f"🎞 **Type:** Promo Clip\n"
             f"📊 **Quality:** {quality}\n"
             f"📦 **Size:** {format_size(size)}\n"
             f"🌐 **Website:** ETV Win"
@@ -226,87 +225,31 @@ def build_sonyliv_format_string(quality: str) -> str:
     return "bestvideo+bestaudio/best"
 
 
-def _resolve_downloaded_file(ydl, info, work_dir, outtmpl_path):
-    """Find the actual downloaded media file reliably (ignoring .part/.ytdl/.temp)."""
-    skip_exts = {".part", ".ytdl", ".temp", ".tmp", ".aria2"}
-    media_exts = (".mp4", ".mkv", ".webm", ".mov", ".m4v", ".avi", ".ts", ".m4a", ".mp3", ".aac", ".opus")
-
-    candidates = []
-
-    if isinstance(info, dict):
-        entries = info.get("entries")
-        if isinstance(entries, list):
-            for ent in entries:
-                if isinstance(ent, dict):
-                    for item in (ent.get("requested_downloads") or []):
-                        p = item.get("filepath") or item.get("_filename")
-                        if p:
-                            candidates.append(p)
-                    if ent.get("_filename"):
-                        candidates.append(ent["_filename"])
-
-        for item in (info.get("requested_downloads") or []):
-            p = item.get("filepath") or item.get("_filename")
-            if p:
-                candidates.append(p)
-
-        if info.get("_filename"):
-            candidates.append(info["_filename"])
-
-        try:
-            prep = ydl.prepare_filename(info)
-            if prep:
-                candidates.append(prep)
-        except Exception:
-            pass
-
-    for cand in candidates:
-        if cand and os.path.exists(cand):
-            _, ext = os.path.splitext(cand)
-            if ext.lower() not in skip_exts and os.path.getsize(cand) > 0:
-                return cand
-        if cand:
-            stem = os.path.splitext(cand)[0]
-            for ext in media_exts:
-                p = stem + ext
-                if os.path.exists(p) and os.path.getsize(p) > 0:
-                    return p
-
-    if work_dir and os.path.isdir(work_dir):
-        found_files = []
-        for root, _, files in os.walk(work_dir):
-            for fname in files:
-                fpath = os.path.join(root, fname)
-                _, ext = os.path.splitext(fname)
-                if ext.lower() in skip_exts:
-                    continue
-                if os.path.isfile(fpath) and os.path.getsize(fpath) > 0:
-                    found_files.append((os.path.getsize(fpath), fpath))
-        if found_files:
-            found_files.sort(key=lambda x: x[0], reverse=True)
-            return found_files[0][1]
-
-    return None
-
-
-def _cleanup_dir(dir_path: str):
-    if not dir_path or not os.path.isdir(dir_path):
-        return
-    for root, dirs, files in os.walk(dir_path, topdown=False):
-        for name in files:
-            try:
-                os.remove(os.path.join(root, name))
-            except OSError:
-                pass
-        for name in dirs:
-            try:
-                os.rmdir(os.path.join(root, name))
-            except OSError:
-                pass
-    try:
-        os.rmdir(dir_path)
-    except OSError:
-        pass
+def _resolve_downloaded_file(ydl, info, outtmpl_path):
+    skip_exts = {".part", ".ytdl", ".temp", ".tmp"}
+    requested = info.get("requested_downloads") or []
+    for item in requested:
+        candidate = item.get("filepath") or item.get("_filename")
+        if candidate and os.path.exists(candidate) and os.path.splitext(candidate)[1].lower() not in skip_exts:
+            return candidate
+    candidate = info.get("_filename") or ydl.prepare_filename(info)
+    if candidate and os.path.exists(candidate) and os.path.splitext(candidate)[1].lower() not in skip_exts:
+        return candidate
+    stem = os.path.splitext(candidate or outtmpl_path)[0]
+    for ext in (".mp4", ".mkv", ".webm", ".mov", ".m4a", ".mp3"):
+        if os.path.exists(stem + ext):
+            return stem + ext
+    if os.path.isdir("downloads"):
+        files = [
+            os.path.join("downloads", f)
+            for f in os.listdir("downloads")
+            if os.path.isfile(os.path.join("downloads", f))
+            and os.path.splitext(f)[1].lower() not in skip_exts
+        ]
+        if files:
+            files.sort(key=lambda p: os.path.getmtime(p), reverse=True)
+            return files[0]
+    return candidate
 
 
 def _build_quality_keyboard():
@@ -408,11 +351,8 @@ def register_sonyliv_handlers(
         url = data["url"]
         norm_title = data["title"]
         info_meta = data.get("info") or {}
-
-        task_id = f"{user_id}_{uuid.uuid4().hex[:8]}"
-        work_dir = os.path.join("downloads", f"etvwin_{task_id}")
-        os.makedirs(work_dir, exist_ok=True)
-        outtmpl_path = os.path.join(work_dir, "%(autonumber)s_%(id)s.%(ext)s")
+        os.makedirs("downloads", exist_ok=True)
+        outtmpl_path = "downloads/%(title)s.%(ext)s"
         file_path = None
 
         try:
@@ -430,38 +370,27 @@ def register_sonyliv_handlers(
             opts = {
                 "format": build_sonyliv_format_string(quality),
                 "outtmpl": outtmpl_path,
-                "noplaylist": False,
+                "noplaylist": True,
                 "nocheckcertificate": True,
-                "merge_output_format": "mp4",
-                "retries": 5,
-                "fragment_retries": 5,
             }
 
             def run_dl():
                 with yt_dlp.YoutubeDL(opts) as ydl:
                     inf = ydl.extract_info(url, download=True)
-                    resolved = _resolve_downloaded_file(ydl, inf, work_dir, outtmpl_path)
-                    return resolved, inf
+                    return _resolve_downloaded_file(ydl, inf, outtmpl_path), inf
 
             downloaded_file, dl_info = await asyncio.to_thread(run_dl)
             if not downloaded_file or not os.path.exists(downloaded_file):
                 raise RuntimeError("Downloaded file not found.")
 
             ext = os.path.splitext(downloaded_file)[1].lstrip(".") or "mp4"
-            active_info = dl_info
-            if isinstance(dl_info, dict) and isinstance(dl_info.get("entries"), list) and dl_info["entries"]:
-                for ent in dl_info["entries"]:
-                    if isinstance(ent, dict) and ent.get("title"):
-                        active_info = ent
-                        break
-
             final_title = normalize_media_title(
-                (active_info or {}).get("title") or norm_title,
+                (dl_info or {}).get("title") or norm_title,
                 url=url,
-                metadata=active_info or info_meta,
+                metadata=dl_info or info_meta,
             )
             styled_name = generate_stylish_filename(final_title, quality, extension=ext, url=url)
-            final_path = os.path.join(work_dir, styled_name)
+            final_path = os.path.join("downloads", styled_name)
             if os.path.abspath(downloaded_file) != os.path.abspath(final_path):
                 if os.path.exists(final_path):
                     os.remove(final_path)
@@ -472,45 +401,28 @@ def register_sonyliv_handlers(
             elapsed = time.time() - start_ts
             caption = build_full_caption(final_title, str(quality), size_bytes, elapsed, url)
 
-            await status_msg.edit_text(
-                f"⬆️ Uploading to Telegram ({format_size(size_bytes)})...",
-                parse_mode=ParseMode.HTML,
+            sent_msg = await client.send_video(
+                chat_id=callback_query.message.chat.id,
+                video=file_path,
+                file_name=styled_name,
+                caption=caption,
             )
-
-            try:
-                sent_msg = await client.send_video(
-                    chat_id=callback_query.message.chat.id,
-                    video=file_path,
-                    file_name=styled_name,
-                    caption=caption,
-                    supports_streaming=True,
-                )
-            except Exception:
-                sent_msg = await client.send_document(
-                    chat_id=callback_query.message.chat.id,
-                    document=file_path,
-                    file_name=styled_name,
-                    caption=caption,
-                )
-
             if sent_msg and database_channel_id:
                 try:
                     await sent_msg.copy(chat_id=database_channel_id)
                 except Exception:
                     logger.exception("ETVWIN: failed to copy to database channel")
-            try:
-                await status_msg.delete()
-            except Exception:
-                pass
+            await status_msg.delete()
         except Exception as exc:
-            try:
-                await status_msg.edit_text(
-                    f"❌ ETV Win download failed: <code>{html.escape(clean_ansi(exc)[:600])}</code>",
-                    parse_mode=ParseMode.HTML,
-                )
-            except Exception:
-                pass
+            await status_msg.edit_text(
+                f"❌ ETV Win download failed: <code>{html.escape(clean_ansi(exc)[:600])}</code>",
+                parse_mode=ParseMode.HTML,
+            )
         finally:
             SONYLIV_ACTIVE_TASKS.discard(user_id)
             SONYLIV_CANCEL_REQUESTS.discard(user_id)
-            _cleanup_dir(work_dir)
+            if file_path and os.path.exists(file_path):
+                try:
+                    os.remove(file_path)
+                except OSError:
+                    pass
