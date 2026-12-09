@@ -87,6 +87,7 @@ OTTS_TEXT = (
     "<b>🔥 ALLU OTT Downloader🔥</b>\n\n"
     "<b>✅ Supported OTTs:</b>\n\n"
     "🎬 JioHotstar / Hotstar\n"
+    "📺SonyLIV\n"
     "🎞️Manorama Max\n"
     "🎭 YouTube\n"
     "🎥 Instagram\n"
