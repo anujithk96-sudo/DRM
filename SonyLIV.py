@@ -21,6 +21,58 @@ SONYLIV_ACTIVE_TASKS = set()
 SONYLIV_QUALITIES = [280, 360, 480, 540, 720, 1080]
 ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*m")
 
+COMMON_LANG_NAMES = {
+    "af": "Afrikaans",
+    "ar": "Arabic",
+    "as": "Assamese",
+    "bn": "Bengali",
+    "bho": "Bhojpuri",
+    "cs": "Czech",
+    "da": "Danish",
+    "de": "German",
+    "el": "Greek",
+    "en": "English",
+    "es": "Spanish",
+    "fa": "Persian",
+    "fi": "Finnish",
+    "fil": "Filipino",
+    "fr": "French",
+    "gu": "Gujarati",
+    "he": "Hebrew",
+    "hi": "Hindi",
+    "hu": "Hungarian",
+    "id": "Indonesian",
+    "it": "Italian",
+    "ja": "Japanese",
+    "kn": "Kannada",
+    "ko": "Korean",
+    "mai": "Maithili",
+    "ml": "Malayalam",
+    "mr": "Marathi",
+    "ms": "Malay",
+    "ne": "Nepali",
+    "nl": "Dutch",
+    "no": "Norwegian",
+    "or": "Odia",
+    "pa": "Punjabi",
+    "pl": "Polish",
+    "pt": "Portuguese",
+    "ro": "Romanian",
+    "ru": "Russian",
+    "sa": "Sanskrit",
+    "si": "Sinhala",
+    "sv": "Swedish",
+    "ta": "Tamil",
+    "te": "Telugu",
+    "th": "Thai",
+    "tl": "Tagalog",
+    "tr": "Turkish",
+    "uk": "Ukrainian",
+    "ur": "Urdu",
+    "vi": "Vietnamese",
+    "zh": "Chinese",
+}
+
 
 def clean_ansi(text_val) -> str:
     return ANSI_ESCAPE_RE.sub("", str(text_val or "")).strip()
@@ -70,6 +122,98 @@ def is_sonyliv_url(url: str) -> bool:
 def get_source_tag(url: str) -> str:
     """Return SONYLIV tag for SonyLIV URLs."""
     return "SONYLIV"
+
+
+def _normalize_lang_code(raw_lang) -> str:
+    if not raw_lang:
+        return ""
+    code = str(raw_lang).strip().lower().replace("_", "-")
+    code = re.sub(r"[^a-z0-9-]", "", code)
+    if not code or code in {"none", "null", "und", "unknown", "misc"}:
+        return ""
+    return code
+
+
+def _format_lang_label(lang_code: str, lang_hint: str = "") -> str:
+    code = _normalize_lang_code(lang_code)
+    if not code or code == "default":
+        return "Default"
+    if lang_hint:
+        return f"{lang_hint.strip()} ({code})"
+    base = code.split("-")[0]
+    name = COMMON_LANG_NAMES.get(code) or COMMON_LANG_NAMES.get(base)
+    if name:
+        return f"{name} ({code})"
+    return code.upper()
+
+
+def extract_available_languages(info: dict) -> tuple[list, dict]:
+    """Automatically detect all available languages from yt-dlp info."""
+    langs = []
+    labels = {}
+    seen = set()
+
+    def _add_lang(raw_code, hint_text=""):
+        code = _normalize_lang_code(raw_code)
+        if not code:
+            return
+        if code not in seen:
+            seen.add(code)
+            langs.append(code)
+        if hint_text and code not in labels:
+            labels[code] = f"{hint_text.strip()} ({code})"
+        elif code not in labels:
+            labels[code] = _format_lang_label(code)
+
+    def _inspect_dict(d: dict):
+        if not isinstance(d, dict):
+            return
+        for fmt in d.get("formats") or []:
+            if not isinstance(fmt, dict):
+                continue
+            vcodec = (fmt.get("vcodec") or "").lower()
+            acodec = (fmt.get("acodec") or "").lower()
+            lang_val = (
+                fmt.get("language")
+                or fmt.get("lang")
+                or fmt.get("audio_lang")
+                or ""
+            )
+            hint = fmt.get("language_name") or fmt.get("format_note") or ""
+            clean_hint = ""
+            if isinstance(hint, str) and re.search(r"[A-Za-z]{3,}", hint):
+                if not re.fullmatch(r"[\d\spxkbaacmp4webmhdultrasd/+-]+", hint.strip(), re.I):
+                    clean_hint = hint.strip()
+
+            if vcodec == "none" and acodec and acodec != "none":
+                _add_lang(lang_val, clean_hint)
+
+        if not langs:
+            for fmt in d.get("formats") or []:
+                if isinstance(fmt, dict):
+                    _add_lang(fmt.get("language") or fmt.get("lang") or "")
+
+        entries = d.get("entries")
+        if isinstance(entries, list):
+            for ent in entries:
+                if isinstance(ent, dict):
+                    _inspect_dict(ent)
+
+    _inspect_dict(info or {})
+
+    if not langs:
+        langs = ["default"]
+        labels["default"] = "Default"
+
+    return langs, labels
+
+
+def _format_selected_summary(selected_langs: set, lang_labels: dict) -> str:
+    if not selected_langs:
+        return "None"
+    return ", ".join(
+        lang_labels.get(l) or _format_lang_label(l) for l in sorted(selected_langs)
+    )
 
 
 def parse_episode_details(title: str):
@@ -155,7 +299,13 @@ def normalize_media_title(title: str, url: str = "", metadata: dict = None) -> s
     return f"{series} S{season:02d}E{episode:02d} {episode_title}".strip()
 
 
-def generate_stylish_filename(title: str, resolution: str, extension: str = "mp4", url: str = "") -> str:
+def generate_stylish_filename(
+    title: str,
+    resolution: str,
+    extension: str = "mp4",
+    url: str = "",
+    languages: list = None,
+) -> str:
     """Build a release-style filename while preserving real SonyLIV episode/promo titles."""
     def clean(value):
         value = re.sub(r"[\s\-_.,():'\[\]]+", ".", str(value or "Unknown"))
@@ -167,18 +317,35 @@ def generate_stylish_filename(title: str, resolution: str, extension: str = "mp4
     if res in ("audio", "mp3"):
         res = "MP3.AUDIO"
     source = get_source_tag(url)
+    lang_tag = ""
+    if languages and languages != ["default"]:
+        lang_tag = "." + ".".join(clean(l.upper()) for l in languages)
     codec = "MP3" if res == "MP3.AUDIO" else "AAC2.0.H.264"
     ext = (extension or "mp4").lstrip(".")
 
     if source == "SONYLIV":
-        return f"{clean(title)}.{clean(res)}.SONYLIV.WEB-DL.{codec}-Shitij.{ext}"
+        return f"{clean(title)}.{clean(res)}{lang_tag}.SONYLIV.WEB-DL.{codec}-Shitij.{ext}"
 
     series, season, episode, episode_title = parse_episode_details(title)
-    return f"{clean(series)}.S{season:02d}E{episode:02d}.{clean(episode_title)}.{clean(res)}.{source}.WEB-DL.{codec}-Shitij.{ext}"
+    return f"{clean(series)}.S{season:02d}E{episode:02d}.{clean(episode_title)}.{clean(res)}{lang_tag}.{source}.WEB-DL.{codec}-Shitij.{ext}"
 
 
-def build_full_caption(title: str, quality: str, size: int, elapsed: float, url: str) -> str:
+def build_full_caption(
+    title: str,
+    quality: str,
+    size: int,
+    elapsed: float,
+    url: str,
+    languages: list = None,
+    lang_labels: dict = None,
+) -> str:
     source = get_source_tag(url)
+    lang_labels = lang_labels or {}
+    lang_text = (
+        "Default"
+        if not languages or languages == ["default"]
+        else ", ".join(lang_labels.get(l) or _format_lang_label(l) for l in languages)
+    )
 
     if source == "SONYLIV":
         raw_title = (title or "Video").strip()
@@ -205,6 +372,7 @@ def build_full_caption(title: str, quality: str, size: int, elapsed: float, url:
             return (
                 f"🎬 **Serial Name:** {series_name}\n"
                 f"📺 **Episode:** S{season_no:02d}E{episode_no:02d} - {episode_name}\n"
+                f"🗣 **Audio:** {lang_text}\n"
                 f"📊 **Quality:** {quality}\n"
                 f"📦 **Size:** {format_size(size)}\n"
                 f"🌐 **Website:** SonyLIV"
@@ -213,6 +381,7 @@ def build_full_caption(title: str, quality: str, size: int, elapsed: float, url:
         return (
             f"🎬 **Title:** {raw_title}\n"
             f"🎞 **Type:** Promo Clip\n"
+            f"🗣 **Audio:** {lang_text}\n"
             f"📊 **Quality:** {quality}\n"
             f"📦 **Size:** {format_size(size)}\n"
             f"🌐 **Website:** SonyLIV"
@@ -222,6 +391,7 @@ def build_full_caption(title: str, quality: str, size: int, elapsed: float, url:
     return (
         f"🎬 **Serial Name:** {series}\n"
         f"📺 **Episode Title:** {episode_title}\n"
+        f"🗣 **Audio:** {lang_text}\n"
         f"📊 **Quality:** {quality}\n"
         f"📦 **Size:** {format_size(size)}\n"
         f"📚 **Season:** {season}\n"
@@ -231,15 +401,35 @@ def build_full_caption(title: str, quality: str, size: int, elapsed: float, url:
     )
 
 
-def build_sonyliv_format_string(quality: str) -> str:
-    """Fallback format selector so yt-dlp does not fail when a specific format is absent."""
+def build_sonyliv_format_string(quality: str, languages: list = None) -> str:
+    """Build yt-dlp format selector supporting chosen resolution/audio and selected language(s)."""
     q = str(quality or "best").strip().lower().rstrip("p")
+    selected_langs = [
+        _normalize_lang_code(l)
+        for l in (languages or [])
+        if _normalize_lang_code(l) and _normalize_lang_code(l) != "default"
+    ]
+
+    if selected_langs:
+        lang_clauses = []
+        for l in selected_langs:
+            base = l.split("-")[0]
+            lang_clauses.append(f"bestaudio[language={l}]")
+            lang_clauses.append(f"bestaudio[language^={base}]")
+        lang_expr = "/".join(dict.fromkeys(lang_clauses))
+    else:
+        lang_expr = "bestaudio"
+
     if q in ("mp3", "audio"):
-        return "bestaudio/best"
+        return f"({lang_expr})/bestaudio/best"
     if q.isdigit():
         h = int(q)
-        return f"bestvideo[height<={h}]+bestaudio/best[height<={h}]/bestvideo+bestaudio/best"
-    return "bestvideo+bestaudio/best"
+        return (
+            f"bestvideo[height<={h}]+({lang_expr})/"
+            f"bestvideo[height<={h}]+bestaudio/"
+            f"best[height<={h}]/best"
+        )
+    return f"bestvideo+({lang_expr})/bestvideo+bestaudio/best"
 
 
 def _resolve_downloaded_file(ydl, info, outtmpl_path):
@@ -401,12 +591,37 @@ def _build_quality_keyboard():
     for i in range(0, len(SONYLIV_QUALITIES), 2):
         pair = SONYLIV_QUALITIES[i : i + 2]
         rows.append([
-            InlineKeyboardButton(f"📹 {q}p", callback_data=f"sl_dl|{q}")
+            InlineKeyboardButton(f"📹 {q}p", callback_data=f"sl_q|{q}")
             for q in pair
         ])
     rows.append([
-        InlineKeyboardButton("🎵 MP3 Audio", callback_data="sl_dl|mp3"),
-        InlineKeyboardButton("🎬 Best Quality", callback_data="sl_dl|best"),
+        InlineKeyboardButton("🎵 MP3 Audio", callback_data="sl_q|mp3"),
+        InlineKeyboardButton("🎬 Best Quality", callback_data="sl_q|best"),
+    ])
+    return InlineKeyboardMarkup(rows)
+
+
+def _build_language_keyboard(available_langs: list, selected_langs: set, lang_labels: dict = None):
+    """Build inline keyboard with tick toggle for multi-language + single-language quick download."""
+    lang_labels = lang_labels or {}
+    rows = []
+    for lang in available_langs:
+        is_checked = lang in selected_langs
+        tick = "☑️" if is_checked else "⬜"
+        label = lang_labels.get(lang) or _format_lang_label(lang)
+        short_code = lang.split("-")[0].upper()[:6]
+        rows.append([
+            InlineKeyboardButton(f"{tick} {label}", callback_data=f"sl_ltog|{lang}"),
+            InlineKeyboardButton(f"⚡ Only {short_code}", callback_data=f"sl_lsolo|{lang}"),
+        ])
+
+    rows.append([
+        InlineKeyboardButton("✅ Select All", callback_data="sl_lall"),
+        InlineKeyboardButton("🔄 Clear", callback_data="sl_lclr"),
+    ])
+    rows.append([
+        InlineKeyboardButton("⬇️ Download Selected", callback_data="sl_ldone"),
+        InlineKeyboardButton("⬅️ Back to Qualities", callback_data="sl_back_q"),
     ])
     return InlineKeyboardMarkup(rows)
 
@@ -465,10 +680,15 @@ def register_sonyliv_handlers(
             norm_title = normalize_media_title(
                 info.get("title") or "SonyLIV Video", url=url, metadata=info
             )
+            available_langs, lang_labels = extract_available_languages(info)
             SONYLIV_USER_URLS[user_id] = {
                 "url": url,
                 "title": norm_title,
                 "info": info,
+                "available_langs": available_langs,
+                "lang_labels": lang_labels,
+                "selected_quality": None,
+                "selected_langs": set(),
             }
             await status_msg.edit_text(
                 f"🎬 <b>{html.escape(norm_title)}</b>\n\n👇 <b>Select quality:</b>",
@@ -481,17 +701,161 @@ def register_sonyliv_handlers(
                 parse_mode=ParseMode.HTML,
             )
 
-    @app.on_callback_query(filters.regex(r"^sl_dl\|"))
-    async def download_sonyliv_callback(client, callback_query: CallbackQuery):
+    @app.on_callback_query(filters.regex(r"^sl_q\|"))
+    async def select_sonyliv_quality(client, callback_query: CallbackQuery):
         user_id = callback_query.from_user.id
         quality = callback_query.data.split("|")[1]
         data = SONYLIV_USER_URLS.get(user_id)
         if not data:
-            await callback_query.answer("❌ Link expired. Send the SonyLIV URL again.", show_alert=True)
+            await callback_query.answer("❌ Link expired. Send the URL again.", show_alert=True)
+            return
+
+        available_langs = data.get("available_langs") or ["default"]
+        lang_labels = data.get("lang_labels") or {}
+        data["selected_quality"] = quality
+        data["selected_langs"] = {available_langs[0]} if available_langs else set()
+
+        q_label = (
+            "MP3 Audio"
+            if str(quality).lower() in ("mp3", "audio")
+            else ("Best Quality" if quality == "best" else f"{quality}p")
+        )
+        selected_text = _format_selected_summary(data["selected_langs"], lang_labels)
+
+        await callback_query.message.edit_text(
+            f"🎬 <b>{html.escape(data['title'])}</b>\n"
+            f"📊 Quality: <b>{html.escape(q_label)}</b>\n"
+            f"🗣 Selected: <b>{html.escape(selected_text)}</b>\n\n"
+            f"Tick languages for <b>Multi-Language</b> or tap <b>Only</b> for <b>Single Language</b>:",
+            reply_markup=_build_language_keyboard(available_langs, data["selected_langs"], lang_labels),
+            parse_mode=ParseMode.HTML,
+        )
+        await callback_query.answer()
+
+    @app.on_callback_query(filters.regex(r"^sl_back_q$"))
+    async def back_to_sonyliv_qualities(client, callback_query: CallbackQuery):
+        user_id = callback_query.from_user.id
+        data = SONYLIV_USER_URLS.get(user_id)
+        if not data:
+            await callback_query.answer("❌ Link expired. Send the URL again.", show_alert=True)
+            return
+        await callback_query.message.edit_text(
+            f"🎬 <b>{html.escape(data['title'])}</b>\n\n👇 <b>Select quality:</b>",
+            reply_markup=_build_quality_keyboard(),
+            parse_mode=ParseMode.HTML,
+        )
+        await callback_query.answer()
+
+    @app.on_callback_query(filters.regex(r"^sl_ltog\|"))
+    async def toggle_sonyliv_language(client, callback_query: CallbackQuery):
+        user_id = callback_query.from_user.id
+        lang = callback_query.data.split("|", 1)[1]
+        data = SONYLIV_USER_URLS.get(user_id)
+        if not data:
+            await callback_query.answer("❌ Link expired. Send the URL again.", show_alert=True)
+            return
+
+        selected = data.setdefault("selected_langs", set())
+        if lang in selected:
+            selected.remove(lang)
+        else:
+            selected.add(lang)
+
+        available_langs = data.get("available_langs") or ["default"]
+        lang_labels = data.get("lang_labels") or {}
+        quality = data.get("selected_quality") or "best"
+        q_label = (
+            "MP3 Audio"
+            if str(quality).lower() in ("mp3", "audio")
+            else ("Best Quality" if quality == "best" else f"{quality}p")
+        )
+        selected_text = _format_selected_summary(selected, lang_labels)
+
+        await callback_query.message.edit_text(
+            f"🎬 <b>{html.escape(data['title'])}</b>\n"
+            f"📊 Quality: <b>{html.escape(q_label)}</b>\n"
+            f"🗣 Selected: <b>{html.escape(selected_text)}</b>\n\n"
+            f"Tick languages for <b>Multi-Language</b> or tap <b>Only</b> for <b>Single Language</b>:",
+            reply_markup=_build_language_keyboard(available_langs, selected, lang_labels),
+            parse_mode=ParseMode.HTML,
+        )
+        await callback_query.answer()
+
+    @app.on_callback_query(filters.regex(r"^sl_lall$"))
+    async def select_all_sonyliv_languages(client, callback_query: CallbackQuery):
+        user_id = callback_query.from_user.id
+        data = SONYLIV_USER_URLS.get(user_id)
+        if not data:
+            await callback_query.answer("❌ Link expired. Send the URL again.", show_alert=True)
+            return
+        available_langs = data.get("available_langs") or ["default"]
+        lang_labels = data.get("lang_labels") or {}
+        data["selected_langs"] = set(available_langs)
+        quality = data.get("selected_quality") or "best"
+        q_label = (
+            "MP3 Audio"
+            if str(quality).lower() in ("mp3", "audio")
+            else ("Best Quality" if quality == "best" else f"{quality}p")
+        )
+        selected_text = _format_selected_summary(data["selected_langs"], lang_labels)
+
+        await callback_query.message.edit_text(
+            f"🎬 <b>{html.escape(data['title'])}</b>\n"
+            f"📊 Quality: <b>{html.escape(q_label)}</b>\n"
+            f"🗣 Selected: <b>{html.escape(selected_text)}</b>\n\n"
+            f"Tick languages for <b>Multi-Language</b> or tap <b>Only</b> for <b>Single Language</b>:",
+            reply_markup=_build_language_keyboard(available_langs, data["selected_langs"], lang_labels),
+            parse_mode=ParseMode.HTML,
+        )
+        await callback_query.answer("✅ All languages selected")
+
+    @app.on_callback_query(filters.regex(r"^sl_lclr$"))
+    async def clear_sonyliv_languages(client, callback_query: CallbackQuery):
+        user_id = callback_query.from_user.id
+        data = SONYLIV_USER_URLS.get(user_id)
+        if not data:
+            await callback_query.answer("❌ Link expired. Send the URL again.", show_alert=True)
+            return
+        available_langs = data.get("available_langs") or ["default"]
+        lang_labels = data.get("lang_labels") or {}
+        data["selected_langs"] = set()
+        quality = data.get("selected_quality") or "best"
+        q_label = (
+            "MP3 Audio"
+            if str(quality).lower() in ("mp3", "audio")
+            else ("Best Quality" if quality == "best" else f"{quality}p")
+        )
+
+        await callback_query.message.edit_text(
+            f"🎬 <b>{html.escape(data['title'])}</b>\n"
+            f"📊 Quality: <b>{html.escape(q_label)}</b>\n"
+            f"🗣 Selected: <b>None</b>\n\n"
+            f"Tick languages for <b>Multi-Language</b> or tap <b>Only</b> for <b>Single Language</b>:",
+            reply_markup=_build_language_keyboard(available_langs, set(), lang_labels),
+            parse_mode=ParseMode.HTML,
+        )
+        await callback_query.answer("🔄 Selection cleared")
+
+    @app.on_callback_query(filters.regex(r"^(sl_ldone|sl_lsolo\|)"))
+    async def download_sonyliv_callback(client, callback_query: CallbackQuery):
+        user_id = callback_query.from_user.id
+        data = SONYLIV_USER_URLS.get(user_id)
+        if not data:
+            await callback_query.answer("❌ Link expired. Send the URL again.", show_alert=True)
             return
         if user_id in SONYLIV_ACTIVE_TASKS and user_id not in admin_ids:
-            await callback_query.answer("⚠️ A SonyLIV task is already running.", show_alert=True)
+            await callback_query.answer("⚠️ A task is already running.", show_alert=True)
             return
+
+        quality = data.get("selected_quality") or "best"
+        lang_labels = data.get("lang_labels") or {}
+        if callback_query.data.startswith("sl_lsolo|"):
+            solo_lang = callback_query.data.split("|", 1)[1]
+            chosen_langs = [solo_lang] if solo_lang != "default" else ["default"]
+        else:
+            chosen_langs = sorted(data.get("selected_langs") or [])
+            if not chosen_langs:
+                chosen_langs = ["default"]
 
         SONYLIV_ACTIVE_TASKS.add(user_id)
         start_ts = time.time()
@@ -510,9 +874,17 @@ def register_sonyliv_handlers(
             pass
 
         quality_label = "MP3 Audio" if str(quality).lower() in ("mp3", "audio") else str(quality)
+        lang_summary = (
+            "Default"
+            if chosen_langs == ["default"]
+            else ", ".join(l.upper() for l in chosen_langs)
+        )
         status_msg = await client.send_message(
             chat_id=callback_query.message.chat.id,
-            text=f"⏳ Starting SonyLIV download ({html.escape(quality_label)})...",
+            text=(
+                f"⏳ Starting download ({html.escape(quality_label)}) "
+                f"[{html.escape(lang_summary)}]..."
+            ),
             parse_mode=ParseMode.HTML,
         )
 
@@ -541,7 +913,7 @@ def register_sonyliv_handlers(
                 bar = build_progress_bar(pct)
                 eta_str = format_duration(int(eta)) if eta is not None else "N/A"
                 msg_text = (
-                    f"⬇️ <b>Downloading SonyLIV ({html.escape(quality_label)})...</b>\n"
+                    f"⬇️ <b>Downloading ({html.escape(quality_label)})...</b>\n"
                     f"<code>[{bar}] {pct:.1f}%</code>\n"
                     f"📦 <b>Size:</b> {format_size(downloaded)} / {format_size(total) if total else 'Unknown'}\n"
                     f"🚀 <b>Bitrate / Speed:</b> {html.escape(format_bitrate(speed))}\n"
@@ -581,7 +953,7 @@ def register_sonyliv_handlers(
         try:
             is_audio = str(quality).lower() in ("mp3", "audio")
             opts = {
-                "format": build_sonyliv_format_string(quality),
+                "format": build_sonyliv_format_string(quality, chosen_langs),
                 "outtmpl": outtmpl_path,
                 "noplaylist": True,
                 "nocheckcertificate": True,
@@ -611,7 +983,9 @@ def register_sonyliv_handlers(
                 url=url,
                 metadata=dl_info or info_meta,
             )
-            styled_name = generate_stylish_filename(final_title, quality, extension=ext, url=url)
+            styled_name = generate_stylish_filename(
+                final_title, quality, extension=ext, url=url, languages=chosen_langs
+            )
             final_path = os.path.join("downloads", styled_name)
             if os.path.abspath(downloaded_file) != os.path.abspath(final_path):
                 if os.path.exists(final_path):
@@ -621,7 +995,15 @@ def register_sonyliv_handlers(
 
             size_bytes = os.path.getsize(file_path)
             elapsed = time.time() - start_ts
-            caption = build_full_caption(final_title, quality_label, size_bytes, elapsed, url)
+            caption = build_full_caption(
+                final_title,
+                quality_label,
+                size_bytes,
+                elapsed,
+                url,
+                languages=chosen_langs,
+                lang_labels=lang_labels,
+            )
 
             if is_audio:
                 sent_msg = await client.send_audio(
