@@ -3,7 +3,9 @@ import html
 import logging
 import os
 import re
+import subprocess
 import time
+import urllib.request
 from urllib.parse import urlparse
 
 import yt_dlp
@@ -256,6 +258,144 @@ def _resolve_downloaded_file(ydl, info, outtmpl_path):
     return candidate
 
 
+def _get_video_duration_and_dims(file_path: str, meta: dict = None):
+    """Return (duration_sec, width, height) using metadata first, falling back to ffprobe."""
+    meta = meta or {}
+    duration = int(round(float(meta.get("duration") or 0)))
+    width = int(meta.get("width") or 0)
+    height = int(meta.get("height") or 0)
+
+    if duration <= 0 or width <= 0 or height <= 0:
+        try:
+            cmd = [
+                "ffprobe",
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=width,height:format=duration",
+                "-of",
+                "default=noprint_wrappers=1",
+                file_path,
+            ]
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+            if res.returncode == 0:
+                for line in res.stdout.splitlines():
+                    if "=" not in line:
+                        continue
+                    k, v = line.split("=", 1)
+                    v = v.strip()
+                    if k == "duration" and duration <= 0:
+                        try:
+                            duration = int(round(float(v)))
+                        except ValueError:
+                            pass
+                    elif k == "width" and width <= 0:
+                        try:
+                            width = int(float(v))
+                        except ValueError:
+                            pass
+                    elif k == "height" and height <= 0:
+                        try:
+                            height = int(float(v))
+                        except ValueError:
+                            pass
+        except Exception:
+            pass
+
+    return max(0, duration), max(0, width), max(0, height)
+
+
+def _fit_jpeg_thumb(src_image_path: str, dst_jpeg_path: str) -> str:
+    """Convert/scale image to Telegram-friendly JPEG (<=320px side, <200KB)."""
+    try:
+        cmd = [
+            "ffmpeg",
+            "-y",
+            "-i",
+            src_image_path,
+            "-vf",
+            "scale='if(gt(iw,ih),320,-2)':'if(gt(iw,ih),-2,320)'",
+            "-q:v",
+            "4",
+            dst_jpeg_path,
+        ]
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+        if res.returncode == 0 and os.path.exists(dst_jpeg_path) and os.path.getsize(dst_jpeg_path) > 0:
+            return dst_jpeg_path
+    except Exception:
+        pass
+    return None
+
+
+def _prepare_video_thumbnail(file_path: str, meta: dict = None, duration_sec: int = 0, out_dir: str = "downloads"):
+    """Prefer original thumbnail; if unavailable, extract a frame at ~10s from the video."""
+    meta = meta or {}
+    base_name = f"thumb_{os.getpid()}_{int(time.time() * 1000)}"
+    raw_thumb = os.path.join(out_dir, f"{base_name}_raw")
+    final_thumb = os.path.join(out_dir, f"{base_name}.jpg")
+
+    thumb_urls = []
+    if meta.get("thumbnail"):
+        thumb_urls.append(meta["thumbnail"])
+    thumbs_list = meta.get("thumbnails") or []
+    if isinstance(thumbs_list, list):
+        sorted_thumbs = sorted(
+            [t for t in thumbs_list if isinstance(t, dict) and t.get("url")],
+            key=lambda x: ((x.get("width") or 0) * (x.get("height") or 0)),
+            reverse=True,
+        )
+        for t in sorted_thumbs:
+            if t["url"] not in thumb_urls:
+                thumb_urls.append(t["url"])
+
+    for t_url in thumb_urls:
+        try:
+            req = urllib.request.Request(t_url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=15) as resp, open(raw_thumb, "wb") as out_f:
+                out_f.write(resp.read())
+            fitted = _fit_jpeg_thumb(raw_thumb, final_thumb)
+            if fitted:
+                return fitted
+        except Exception:
+            pass
+        finally:
+            if os.path.exists(raw_thumb):
+                try:
+                    os.remove(raw_thumb)
+                except OSError:
+                    pass
+
+    seek_sec = 10
+    if duration_sec > 0 and duration_sec <= 10:
+        seek_sec = max(1, duration_sec // 2)
+
+    try:
+        cmd = [
+            "ffmpeg",
+            "-y",
+            "-ss",
+            str(seek_sec),
+            "-i",
+            file_path,
+            "-frames:v",
+            "1",
+            "-vf",
+            "scale='if(gt(iw,ih),320,-2)':'if(gt(iw,ih),-2,320)'",
+            "-q:v",
+            "4",
+            final_thumb,
+        ]
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=25)
+        if res.returncode == 0 and os.path.exists(final_thumb) and os.path.getsize(final_thumb) > 0:
+            return final_thumb
+    except Exception:
+        pass
+
+    return None
+
+
 def _build_quality_keyboard():
     rows = []
     for i in range(0, len(SONYLIV_QUALITIES), 2):
@@ -361,6 +501,7 @@ def register_sonyliv_handlers(
         os.makedirs("downloads", exist_ok=True)
         outtmpl_path = "downloads/%(title)s.%(ext)s"
         file_path = None
+        thumb_path = None
         loop = asyncio.get_running_loop()
 
         try:
@@ -491,13 +632,31 @@ def register_sonyliv_handlers(
                     progress=_upload_progress,
                 )
             else:
-                sent_msg = await client.send_video(
-                    chat_id=callback_query.message.chat.id,
-                    video=file_path,
-                    file_name=styled_name,
-                    caption=caption,
-                    progress=_upload_progress,
+                merged_meta = dict(info_meta)
+                merged_meta.update(dl_info or {})
+                video_duration, video_width, video_height = await asyncio.to_thread(
+                    _get_video_duration_and_dims, file_path, merged_meta
                 )
+                thumb_path = await asyncio.to_thread(
+                    _prepare_video_thumbnail, file_path, merged_meta, video_duration, "downloads"
+                )
+                send_kwargs = {
+                    "chat_id": callback_query.message.chat.id,
+                    "video": file_path,
+                    "file_name": styled_name,
+                    "caption": caption,
+                    "progress": _upload_progress,
+                }
+                if video_duration > 0:
+                    send_kwargs["duration"] = video_duration
+                if video_width > 0:
+                    send_kwargs["width"] = video_width
+                if video_height > 0:
+                    send_kwargs["height"] = video_height
+                if thumb_path and os.path.exists(thumb_path):
+                    send_kwargs["thumb"] = thumb_path
+
+                sent_msg = await client.send_video(**send_kwargs)
             if sent_msg and database_channel_id:
                 try:
                     await sent_msg.copy(chat_id=database_channel_id)
@@ -512,6 +671,11 @@ def register_sonyliv_handlers(
         finally:
             SONYLIV_ACTIVE_TASKS.discard(user_id)
             SONYLIV_CANCEL_REQUESTS.discard(user_id)
+            if thumb_path and os.path.exists(thumb_path):
+                try:
+                    os.remove(thumb_path)
+                except OSError:
+                    pass
             if file_path and os.path.exists(file_path):
                 try:
                     os.remove(file_path)
