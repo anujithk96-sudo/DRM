@@ -1,6 +1,5 @@
 import os
 import re
-import time
 from urllib.parse import urlparse
 
 
@@ -173,65 +172,3 @@ def build_full_caption(title: str, quality: str, size: int, elapsed: float, url:
         f"🌐 **Website:** {source}\n"
         f"⏱ **Time Taken:** {format_duration(int(elapsed))}"
     )
-
-
-# --- Attached Usage / Flow Blocks ---
-
-normalized_title = normalize_media_title(
-    info.get("title", "Unknown"), url=url, metadata=info
-)
-
-v_info = VideoInfo(
-    title=normalized_title,
-    duration=info.get("duration", 0),
-    thumbnail=info.get("thumbnail", ""),
-    url=url,
-    formats=unique_formats,
-    description=info.get("description", "")[:300],
-    webpage_url=info.get("webpage_url", url),
-    video_id=str(info.get("id", f"vid_{int(time.time())}")),
-    width=int(info.get("width") or 1920),
-    height=int(info.get("height") or 1080),
-)
-
-
-ext = os.path.splitext(result.file_path)[1].lstrip(".") or "mp4"
-
-safe_name = generate_stylish_filename(title, "best", ext, url=url)
-
-target_path = os.path.join(downloader.output_dir, safe_name)
-
-caption = build_full_caption(
-    title, "best", result.file_size,
-    time.time() - record_started, url
-)
-
-
-extension = os.path.splitext(result.file_path)[1].lstrip(".") or settings.get("format_preference", "mp4") or "mp4"
-
-actual_quality = selected_quality if selected_quality != "best" else (f"{info.height}p" if info.height else "best")
-
-filename = generate_stylish_filename(
-    info.title, actual_quality, extension, url=item_url
-)
-
-caption = build_full_caption(
-    info.title, actual_quality, result.file_size,
-    episode_elapsed, item_url
-)
-
-
-format_ext = settings["format_preference"]
-
-stylish_filename = generate_stylish_filename(
-    video_info.title, quality_label, format_ext, url=url
-)
-
-stylish_filepath = os.path.join(
-    downloader.output_dir, stylish_filename
-)
-
-caption = build_full_caption(
-    video_info.title, quality_label,
-    result.file_size, time.time() - start_time, url
-)
