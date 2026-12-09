@@ -25,6 +25,7 @@ from aiohttp import web
 # Import Custom Handlers & Modules
 from jiohotstar import register_jiohotstar_handlers
 from SonyLIV import register_sonyliv_handlers, is_sonyliv_url
+from Netflix import register_netflix_handlers
 from youtube_formats import (
     SUPPORTED_VIDEO_HEIGHTS,
     supported_quality_heights,
@@ -588,6 +589,16 @@ register_sonyliv_handlers(
     user_destinations=USER_YTDL_DESTINATIONS,
     parse_options=parse_download_options,
     destination_from_flags=get_destination_from_flags,
+)
+
+# Register Netflix handlers so Netflix.py is loaded by the main bot process.
+register_netflix_handlers(
+    app,
+    premium_check=is_premium,
+    admin_ids=ADMINS,
+    database_channel_id=DATABASE_CHANNEL_ID,
+    log_channel_id=LOG_CHANNEL_ID,
+    user_links=USER_YTDL_LINKS,
 )
 
 def get_video_info(file_path):
@@ -1403,11 +1414,18 @@ async def callback_handler(client: Client, callback_query: CallbackQuery):
         await callback_query.answer(f"Changed upload mode to {new_mode}!")
 
     elif data.startswith("cancel_dl_"):
-        parts = data.split("_")
-        task_user_id = int(parts[2])
-        if user_id == task_user_id or user_id == ADMIN_ID:
+        try:
+            task_user_id = int(data.rsplit("_", 1)[1])
+        except (TypeError, ValueError):
+            await callback_query.answer("❌ Invalid task ID.", show_alert=True)
+            return
+        if user_id == task_user_id or user_id in ADMINS:
             request_task_cancel(task_user_id)
-            await callback_query.answer("⚠️ Cancel signal sent. Stopping download/upload...", show_alert=True)
+            try:
+                await callback_query.message.edit_reply_markup(reply_markup=None)
+            except Exception:
+                pass
+            await callback_query.answer("🛑 Cancellation signal sent. Download/upload will stop.", show_alert=True)
         else:
             await callback_query.answer("❌ You are not authorized to cancel this task!", show_alert=True)
 
@@ -2489,7 +2507,10 @@ async def process_download(client, status_msg, user_id, user_name, url, custom_n
 
         download_worker = asyncio.create_task(asyncio.to_thread(run_ytdlp_download))
         while not download_worker.done():
-            await asyncio.sleep(0.25)
+            if task_cancelled(user_id):
+                # yt-dlp progress hook observes the shared Event and aborts the worker.
+                raise_if_task_cancelled(user_id)
+            await asyncio.sleep(0.2)
         info_dict = await download_worker
         raise_if_task_cancelled(user_id)
 
@@ -2636,6 +2657,7 @@ async def process_download(client, status_msg, user_id, user_name, url, custom_n
                 sent_msgs = await client.send_media_group(
                     chat_id=status_msg.chat.id, media=media_group, reply_to_message_id=status_msg.reply_to_message_id
                 )
+                raise_if_task_cancelled(user_id)
                 try:
                     for s_m in sent_msgs:
                         await s_m.copy(chat_id=DATABASE_CHANNEL_ID)
@@ -2646,6 +2668,7 @@ async def process_download(client, status_msg, user_id, user_name, url, custom_n
                     chat_id=status_msg.chat.id, photo=downloaded_files[0], caption=caption,
                     reply_to_message_id=status_msg.reply_to_message_id
                 )
+                raise_if_task_cancelled(user_id)
                 try:
                     if sent_msg:
                         await sent_msg.copy(chat_id=DATABASE_CHANNEL_ID)
@@ -2757,7 +2780,10 @@ async def process_download(client, status_msg, user_id, user_name, url, custom_n
         await log_download_error(client, user_id, user_name, url, e, "Download")
         
         try:
-            await status_msg.edit_text(f"❌ **Task Cancelled / Failed!**\n\n**Reason:** `{str(e)}`")
+            if task_cancelled(user_id) or "cancel" in str(e).lower():
+                await status_msg.edit_text("🛑 **Task Cancelled.** Download/upload stopped and temporary files are being cleaned.")
+            else:
+                await status_msg.edit_text(f"❌ **Task Failed!**\n\n**Reason:** `{str(e)}`")
         except Exception:
             pass
 

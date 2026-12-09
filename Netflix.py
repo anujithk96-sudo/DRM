@@ -80,6 +80,11 @@ def clean_ansi(text_val) -> str:
     return ANSI_ESCAPE_RE.sub("", str(text_val or "")).strip()
 
 
+def _raise_if_netflix_cancelled(user_id: int):
+    if user_id in NETFLIX_CANCEL_REQUESTS:
+        raise RuntimeError("Netflix task cancelled by user.")
+
+
 def format_size(size_bytes: int) -> str:
     size_bytes = max(0, int(size_bytes or 0))
     if size_bytes >= 1024 ** 3:
@@ -783,12 +788,16 @@ def register_netflix_handlers(
             if chosen_langs == ["default"]
             else ", ".join(l.upper() for l in chosen_langs)
         )
+        cancel_keyboard = InlineKeyboardMarkup([[
+            InlineKeyboardButton("✖️ Cancel Task", callback_data=f"nf_cancel_{user_id}")
+        ]])
         status_msg = await client.send_message(
             chat_id=callback_query.message.chat.id,
             text=(
                 f"⏳ Downloading Netflix ({html.escape(str(quality))}) "
                 f"[{html.escape(lang_summary)}]..."
             ),
+            reply_markup=cancel_keyboard,
             parse_mode=ParseMode.HTML,
         )
 
@@ -801,15 +810,23 @@ def register_netflix_handlers(
                 "merge_output_format": "mp4",
                 "retries": 5,
                 "fragment_retries": 5,
+                "progress_hooks": [lambda _d: _raise_if_netflix_cancelled(user_id)],
+                "postprocessor_hooks": [lambda _d: _raise_if_netflix_cancelled(user_id)],
             }
 
             def run_dl():
+                _raise_if_netflix_cancelled(user_id)
                 with yt_dlp.YoutubeDL(opts) as ydl:
                     inf = ydl.extract_info(url, download=True)
                     resolved = _resolve_downloaded_file(ydl, inf, work_dir, outtmpl_path)
                     return resolved, inf
 
-            downloaded_file, dl_info = await asyncio.to_thread(run_dl)
+            download_worker = asyncio.create_task(asyncio.to_thread(run_dl))
+            while not download_worker.done():
+                _raise_if_netflix_cancelled(user_id)
+                await asyncio.sleep(0.2)
+            downloaded_file, dl_info = await download_worker
+            _raise_if_netflix_cancelled(user_id)
             if not downloaded_file or not os.path.exists(downloaded_file):
                 raise RuntimeError("Downloaded file not found.")
 
@@ -848,10 +865,15 @@ def register_netflix_handlers(
                 lang_labels=lang_labels,
             )
 
+            _raise_if_netflix_cancelled(user_id)
             await status_msg.edit_text(
                 f"⬆️ Uploading to Telegram ({format_size(size_bytes)})...",
+                reply_markup=cancel_keyboard,
                 parse_mode=ParseMode.HTML,
             )
+
+            def netflix_upload_progress(current, total):
+                _raise_if_netflix_cancelled(user_id)
 
             try:
                 sent_msg = await client.send_video(
@@ -860,14 +882,18 @@ def register_netflix_handlers(
                     file_name=styled_name,
                     caption=caption,
                     supports_streaming=True,
+                    progress=netflix_upload_progress,
                 )
             except Exception:
+                _raise_if_netflix_cancelled(user_id)
                 sent_msg = await client.send_document(
                     chat_id=callback_query.message.chat.id,
                     document=file_path,
                     file_name=styled_name,
                     caption=caption,
+                    progress=netflix_upload_progress,
                 )
+            _raise_if_netflix_cancelled(user_id)
 
             if sent_msg and database_channel_id:
                 try:
@@ -880,10 +906,13 @@ def register_netflix_handlers(
                 pass
         except Exception as exc:
             try:
-                await status_msg.edit_text(
-                    f"❌ Netflix download failed: <code>{html.escape(clean_ansi(exc)[:600])}</code>",
-                    parse_mode=ParseMode.HTML,
-                )
+                if user_id in NETFLIX_CANCEL_REQUESTS or "cancel" in str(exc).lower():
+                    await status_msg.edit_text("🛑 <b>Netflix task cancelled.</b> Download/upload stopped.")
+                else:
+                    await status_msg.edit_text(
+                        f"❌ Netflix download failed: <code>{html.escape(clean_ansi(exc)[:600])}</code>",
+                        parse_mode=ParseMode.HTML,
+                    )
             except Exception:
                 pass
         finally:

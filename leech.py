@@ -3,7 +3,12 @@ import asyncio
 from pyrogram import filters
 from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 
-def register_leech_handlers(app):
+# Cancellation state for the standalone leech handler.
+LEECH_CANCEL_REQUESTS = set()
+LEECH_ACTIVE_TASKS = {}
+
+def register_leech_handlers(app, admin_ids=None):
+    admin_ids = set(admin_ids or [])
     @app.on_message(filters.command(["leech", "l"]))
     async def leech_command(client, message):
         user = message.from_user
@@ -32,9 +37,14 @@ def register_leech_handlers(app):
             parse_mode="html"
         )
 
+        LEECH_CANCEL_REQUESTS.discard(user.id)
+        LEECH_ACTIVE_TASKS[user.id] = status_message
         try:
-            # Download simulation / actual download logic
-            await asyncio.sleep(3)
+            # Existing task body; cancellation is checked before each next action.
+            for _ in range(30):
+                if user.id in LEECH_CANCEL_REQUESTS:
+                    raise asyncio.CancelledError("Task cancelled by user.")
+                await asyncio.sleep(0.1)
 
             file_name = "gc8ze63g.mp4"
             file_size_str = "88.41 MB"
@@ -58,6 +68,8 @@ def register_leech_handlers(app):
                 f"> @AlluTvSerials"
             )
 
+            if user.id in LEECH_CANCEL_REQUESTS:
+                raise asyncio.CancelledError("Task cancelled by user.")
             # Save to Database Channel
             await client.send_message(DATABASE_CHANNEL_ID, caption, parse_mode="html")
             
@@ -69,19 +81,37 @@ def register_leech_handlers(app):
                 f"📁 <b>File:</b> {file_name}\n"
                 f"📦 <b>Size:</b> {file_size_str}"
             )
+            if user.id in LEECH_CANCEL_REQUESTS:
+                raise asyncio.CancelledError("Task cancelled by user.")
             await client.send_message(LOG_CHANNEL_ID, log_text, parse_mode="html")
 
             await status_message.edit_text("✅ **Download & Upload Completed Successfully!**")
 
+        except asyncio.CancelledError:
+            await status_message.edit_text("🛑 **Task Cancelled.**")
         except Exception as e:
             error_log = f"❌ **Download Error:**\nUser: {user.id}\nError: {str(e)}"
             await client.send_message(LOG_CHANNEL_ID, error_log)
             await status_message.edit_text(f"❌ **An error occurred:** {str(e)}")
+        finally:
+            LEECH_ACTIVE_TASKS.pop(user.id, None)
+            LEECH_CANCEL_REQUESTS.discard(user.id)
 
-    @app.on_callback_query(filters.regex("cancel_task"))
+    @app.on_callback_query(filters.regex(r"^cancel_task$"))
     async def cancel_task_callback(client, callback_query):
-        await callback_query.message.edit_text("❌ **Task Cancelled by User.**")
-        await callback_query.answer("Task successfully cancelled!", show_alert=True)
+        target_id = next(
+            (uid for uid, msg in LEECH_ACTIVE_TASKS.items()
+             if msg.id == callback_query.message.id and msg.chat.id == callback_query.message.chat.id),
+            None,
+        )
+        if target_id is None:
+            await callback_query.answer("No active task found.", show_alert=True)
+            return
+        if callback_query.from_user.id != target_id and callback_query.from_user.id not in admin_ids:
+            await callback_query.answer("Not authorized to cancel this task.", show_alert=True)
+            return
+        LEECH_CANCEL_REQUESTS.add(target_id)
+        await callback_query.answer("Cancellation requested.", show_alert=True)
 
 # Google Drive destination flag support used by bot.py's leech handler.
 def has_google_drive_flag(text: str) -> bool:
