@@ -3,6 +3,7 @@ import html
 import logging
 import os
 import re
+import signal
 import subprocess
 import time
 import urllib.request
@@ -18,6 +19,7 @@ logger = logging.getLogger(__name__)
 SONYLIV_USER_URLS = {}
 SONYLIV_CANCEL_REQUESTS = set()
 SONYLIV_ACTIVE_TASKS = set()
+SONYLIV_ACTIVE_PROCS = {}
 SONYLIV_QUALITIES = [280, 360, 480, 540, 720, 1080]
 ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*m")
 
@@ -72,6 +74,48 @@ COMMON_LANG_NAMES = {
     "vi": "VIE",
     "zh": "CHI",
 }
+
+
+class TaskCancelledError(Exception):
+    """Raised when a download or upload task is cancelled by user/admin."""
+
+
+def _register_proc(user_id: int, proc: subprocess.Popen):
+    procs = SONYLIV_ACTIVE_PROCS.setdefault(user_id, set())
+    procs.add(proc)
+
+
+def _unregister_proc(user_id: int, proc: subprocess.Popen):
+    procs = SONYLIV_ACTIVE_PROCS.get(user_id)
+    if procs:
+        procs.discard(proc)
+
+
+def _kill_user_procs(user_id: int):
+    procs = list(SONYLIV_ACTIVE_PROCS.get(user_id) or [])
+    for proc in procs:
+        try:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=1.5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+        except Exception:
+            pass
+    SONYLIV_ACTIVE_PROCS.pop(user_id, None)
+
+
+def _check_cancelled(user_id: int):
+    if user_id in SONYLIV_CANCEL_REQUESTS:
+        _kill_user_procs(user_id)
+        raise TaskCancelledError("Task cancelled by user.")
+
+
+def _build_cancel_keyboard(target_uid: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("🛑 Cancel", callback_data=f"sl_cancel_{target_uid}")]
+    ])
 
 
 def clean_ansi(text_val) -> str:
@@ -444,8 +488,41 @@ def _resolve_downloaded_file(ydl, info, outtmpl_path):
     return candidate
 
 
-def _get_video_duration_and_dims(file_path: str, meta: dict = None):
+def _run_cancellable_subprocess(cmd: list, user_id: int, timeout: int = 25):
+    """Run subprocess (ffprobe/ffmpeg) that immediately terminates if cancelled."""
+    _check_cancelled(user_id)
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    _register_proc(user_id, proc)
+    deadline = time.time() + timeout
+    try:
+        while proc.poll() is None:
+            if user_id in SONYLIV_CANCEL_REQUESTS:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=1.5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                raise TaskCancelledError("Task cancelled by user.")
+            if time.time() > deadline:
+                proc.kill()
+                raise TimeoutError("Subprocess timed out.")
+            time.sleep(0.1)
+        out, err = proc.communicate(timeout=2)
+        _check_cancelled(user_id)
+        return proc.returncode, out, err
+    finally:
+        _unregister_proc(user_id, proc)
+
+
+def _get_video_duration_and_dims(file_path: str, meta: dict = None, user_id: int = None):
     """Return (duration_sec, width, height) using metadata first, falling back to ffprobe."""
+    if user_id is not None:
+        _check_cancelled(user_id)
     meta = meta or {}
     duration = int(round(float(meta.get("duration") or 0)))
     width = int(meta.get("width") or 0)
@@ -465,9 +542,13 @@ def _get_video_duration_and_dims(file_path: str, meta: dict = None):
                 "default=noprint_wrappers=1",
                 file_path,
             ]
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
-            if res.returncode == 0:
-                for line in res.stdout.splitlines():
+            if user_id is not None:
+                rc, stdout, _ = _run_cancellable_subprocess(cmd, user_id, timeout=20)
+            else:
+                res = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+                rc, stdout = res.returncode, res.stdout
+            if rc == 0:
+                for line in stdout.splitlines():
                     if "=" not in line:
                         continue
                     k, v = line.split("=", 1)
@@ -487,14 +568,18 @@ def _get_video_duration_and_dims(file_path: str, meta: dict = None):
                             height = int(float(v))
                         except ValueError:
                             pass
+        except TaskCancelledError:
+            raise
         except Exception:
             pass
 
     return max(0, duration), max(0, width), max(0, height)
 
 
-def _fit_jpeg_thumb(src_image_path: str, dst_jpeg_path: str) -> str:
+def _fit_jpeg_thumb(src_image_path: str, dst_jpeg_path: str, user_id: int = None) -> str:
     """Convert/scale image to Telegram-friendly JPEG (<=320px side, <200KB)."""
+    if user_id is not None:
+        _check_cancelled(user_id)
     try:
         cmd = [
             "ffmpeg",
@@ -507,16 +592,30 @@ def _fit_jpeg_thumb(src_image_path: str, dst_jpeg_path: str) -> str:
             "4",
             dst_jpeg_path,
         ]
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
-        if res.returncode == 0 and os.path.exists(dst_jpeg_path) and os.path.getsize(dst_jpeg_path) > 0:
+        if user_id is not None:
+            rc, _, _ = _run_cancellable_subprocess(cmd, user_id, timeout=20)
+        else:
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+            rc = res.returncode
+        if rc == 0 and os.path.exists(dst_jpeg_path) and os.path.getsize(dst_jpeg_path) > 0:
             return dst_jpeg_path
+    except TaskCancelledError:
+        raise
     except Exception:
         pass
     return None
 
 
-def _prepare_video_thumbnail(file_path: str, meta: dict = None, duration_sec: int = 0, out_dir: str = "downloads"):
+def _prepare_video_thumbnail(
+    file_path: str,
+    meta: dict = None,
+    duration_sec: int = 0,
+    out_dir: str = "downloads",
+    user_id: int = None,
+):
     """Prefer original thumbnail; if unavailable, extract a frame at ~10s from the video."""
+    if user_id is not None:
+        _check_cancelled(user_id)
     meta = meta or {}
     base_name = f"thumb_{os.getpid()}_{int(time.time() * 1000)}"
     raw_thumb = os.path.join(out_dir, f"{base_name}_raw")
@@ -537,13 +636,17 @@ def _prepare_video_thumbnail(file_path: str, meta: dict = None, duration_sec: in
                 thumb_urls.append(t["url"])
 
     for t_url in thumb_urls:
+        if user_id is not None:
+            _check_cancelled(user_id)
         try:
             req = urllib.request.Request(t_url, headers={"User-Agent": "Mozilla/5.0"})
             with urllib.request.urlopen(req, timeout=15) as resp, open(raw_thumb, "wb") as out_f:
                 out_f.write(resp.read())
-            fitted = _fit_jpeg_thumb(raw_thumb, final_thumb)
+            fitted = _fit_jpeg_thumb(raw_thumb, final_thumb, user_id=user_id)
             if fitted:
                 return fitted
+        except TaskCancelledError:
+            raise
         except Exception:
             pass
         finally:
@@ -552,6 +655,9 @@ def _prepare_video_thumbnail(file_path: str, meta: dict = None, duration_sec: in
                     os.remove(raw_thumb)
                 except OSError:
                     pass
+
+    if user_id is not None:
+        _check_cancelled(user_id)
 
     seek_sec = 10
     if duration_sec > 0 and duration_sec <= 10:
@@ -573,9 +679,15 @@ def _prepare_video_thumbnail(file_path: str, meta: dict = None, duration_sec: in
             "4",
             final_thumb,
         ]
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=25)
-        if res.returncode == 0 and os.path.exists(final_thumb) and os.path.getsize(final_thumb) > 0:
+        if user_id is not None:
+            rc, _, _ = _run_cancellable_subprocess(cmd, user_id, timeout=25)
+        else:
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=25)
+            rc = res.returncode
+        if rc == 0 and os.path.exists(final_thumb) and os.path.getsize(final_thumb) > 0:
             return final_thumb
+    except TaskCancelledError:
+        raise
     except Exception:
         pass
 
@@ -642,7 +754,15 @@ def register_sonyliv_handlers(
         target_uid = int(callback_query.data.split("_")[2])
         if uid == target_uid or uid in admin_ids:
             SONYLIV_CANCEL_REQUESTS.add(target_uid)
-            await callback_query.answer("⚠️ Cancellation requested...", show_alert=True)
+            _kill_user_procs(target_uid)
+            await callback_query.answer("🛑 Cancelling download/upload...", show_alert=False)
+            try:
+                await callback_query.message.edit_text(
+                    "🛑 <b>Cancelling task...</b>",
+                    parse_mode=ParseMode.HTML,
+                )
+            except Exception:
+                pass
         else:
             await callback_query.answer("❌ Not authorized.", show_alert=True)
 
@@ -768,6 +888,10 @@ def register_sonyliv_handlers(
             await callback_query.answer("⚠️ A task is already running.", show_alert=True)
             return
 
+        SONYLIV_CANCEL_REQUESTS.discard(user_id)
+        _kill_user_procs(user_id)
+        SONYLIV_ACTIVE_TASKS.add(user_id)
+
         quality = data.get("selected_quality") or "best"
         available_langs = data.get("available_langs") or ["default"]
         lang_tags = data.get("lang_tags") or {}
@@ -780,7 +904,6 @@ def register_sonyliv_handlers(
             if not chosen_langs:
                 chosen_langs = ["default"]
 
-        SONYLIV_ACTIVE_TASKS.add(user_id)
         start_ts = time.time()
         url = data["url"]
         norm_title = data["title"]
@@ -789,7 +912,7 @@ def register_sonyliv_handlers(
         outtmpl_path = "downloads/%(title)s.%(ext)s"
         file_path = None
         thumb_path = None
-        loop = asyncio.get_running_loop()
+        cancel_markup = _build_cancel_keyboard(user_id)
 
         try:
             await callback_query.message.delete()
@@ -808,20 +931,33 @@ def register_sonyliv_handlers(
                 f"⏳ Starting download ({html.escape(quality_label)}) "
                 f"[{html.escape(lang_summary)}]..."
             ),
+            reply_markup=cancel_markup,
             parse_mode=ParseMode.HTML,
         )
 
         last_edit_ts = [0.0]
+        cancel_watcher = None
 
-        async def _safe_edit(text_val: str):
+        async def _safe_edit(text_val: str, reply_markup=cancel_markup):
+            if user_id in SONYLIV_CANCEL_REQUESTS:
+                return
             try:
-                await status_msg.edit_text(text_val, parse_mode=ParseMode.HTML)
+                await status_msg.edit_text(text_val, reply_markup=reply_markup, parse_mode=ParseMode.HTML)
             except Exception:
                 pass
 
+        async def _watch_cancel_flag():
+            """Poll cancel flag so cancellation triggers even between progress ticks."""
+            while user_id in SONYLIV_ACTIVE_TASKS:
+                if user_id in SONYLIV_CANCEL_REQUESTS:
+                    _kill_user_procs(user_id)
+                    return
+                await asyncio.sleep(0.25)
+
+        cancel_watcher = asyncio.create_task(_watch_cancel_flag())
+
         def _dl_progress_hook(d: dict):
-            if user_id in SONYLIV_CANCEL_REQUESTS:
-                raise RuntimeError("Download cancelled by user.")
+            _check_cancelled(user_id)
             status = d.get("status")
             now = time.time()
             if status == "downloading":
@@ -842,19 +978,25 @@ def register_sonyliv_handlers(
                     f"🚀 <b>Bitrate / Speed:</b> {html.escape(format_bitrate(speed))}\n"
                     f"⏳ <b>ETA:</b> {eta_str}"
                 )
-                asyncio.run_coroutine_threadsafe(_safe_edit(msg_text), loop)
+                try:
+                    asyncio.run_coroutine_threadsafe(_safe_edit(msg_text), asyncio.get_running_loop())
+                except RuntimeError:
+                    pass
             elif status == "finished":
+                _check_cancelled(user_id)
                 msg_text = (
                     f"⚙️ <b>Processing downloaded file ({html.escape(quality_label)})...</b>\n"
                     f"<code>[████████████] 100.0%</code>"
                 )
-                asyncio.run_coroutine_threadsafe(_safe_edit(msg_text), loop)
+                try:
+                    asyncio.run_coroutine_threadsafe(_safe_edit(msg_text), asyncio.get_running_loop())
+                except RuntimeError:
+                    pass
 
         up_state = {"last_ts": 0.0, "last_bytes": 0}
 
         async def _upload_progress(current: int, total: int):
-            if user_id in SONYLIV_CANCEL_REQUESTS:
-                raise RuntimeError("Upload cancelled by user.")
+            _check_cancelled(user_id)
             now = time.time()
             if now - up_state["last_ts"] < 2.0 and current < total:
                 return
@@ -874,6 +1016,7 @@ def register_sonyliv_handlers(
             await _safe_edit(msg_text)
 
         try:
+            _check_cancelled(user_id)
             is_audio = str(quality).lower() in ("mp3", "audio")
             opts = {
                 "format": build_sonyliv_format_string(quality, chosen_langs, all_audio=download_all_audio),
@@ -892,11 +1035,15 @@ def register_sonyliv_handlers(
                 ]
 
             def run_dl():
+                _check_cancelled(user_id)
                 with yt_dlp.YoutubeDL(opts) as ydl:
                     inf = ydl.extract_info(url, download=True)
+                    _check_cancelled(user_id)
                     return _resolve_downloaded_file(ydl, inf, outtmpl_path), inf
 
             downloaded_file, dl_info = await asyncio.to_thread(run_dl)
+            _check_cancelled(user_id)
+
             if not downloaded_file or not os.path.exists(downloaded_file):
                 raise RuntimeError("Downloaded file not found.")
 
@@ -916,6 +1063,7 @@ def register_sonyliv_handlers(
                 os.rename(downloaded_file, final_path)
             file_path = final_path
 
+            _check_cancelled(user_id)
             size_bytes = os.path.getsize(file_path)
             elapsed = time.time() - start_ts
             caption = build_full_caption(
@@ -928,6 +1076,7 @@ def register_sonyliv_handlers(
                 lang_tags=lang_tags,
             )
 
+            _check_cancelled(user_id)
             if is_audio:
                 sent_msg = await client.send_audio(
                     chat_id=callback_query.message.chat.id,
@@ -940,11 +1089,13 @@ def register_sonyliv_handlers(
                 merged_meta = dict(info_meta)
                 merged_meta.update(dl_info or {})
                 video_duration, video_width, video_height = await asyncio.to_thread(
-                    _get_video_duration_and_dims, file_path, merged_meta
+                    _get_video_duration_and_dims, file_path, merged_meta, user_id
                 )
+                _check_cancelled(user_id)
                 thumb_path = await asyncio.to_thread(
-                    _prepare_video_thumbnail, file_path, merged_meta, video_duration, "downloads"
+                    _prepare_video_thumbnail, file_path, merged_meta, video_duration, "downloads", user_id
                 )
+                _check_cancelled(user_id)
                 send_kwargs = {
                     "chat_id": callback_query.message.chat.id,
                     "video": file_path,
@@ -962,18 +1113,40 @@ def register_sonyliv_handlers(
                     send_kwargs["thumb"] = thumb_path
 
                 sent_msg = await client.send_video(**send_kwargs)
+
+            _check_cancelled(user_id)
             if sent_msg and database_channel_id:
                 try:
                     await sent_msg.copy(chat_id=database_channel_id)
                 except Exception:
                     logger.exception("SonyLIV: failed to copy to database channel")
-            await status_msg.delete()
+            try:
+                await status_msg.delete()
+            except Exception:
+                pass
+        except TaskCancelledError:
+            try:
+                await status_msg.edit_text("🛑 <b>Download / Upload cancelled.</b>", parse_mode=ParseMode.HTML)
+            except Exception:
+                pass
         except Exception as exc:
-            await status_msg.edit_text(
-                f"❌ SonyLIV download failed: <code>{html.escape(clean_ansi(exc)[:600])}</code>",
-                parse_mode=ParseMode.HTML,
-            )
+            if user_id in SONYLIV_CANCEL_REQUESTS:
+                try:
+                    await status_msg.edit_text("🛑 <b>Download / Upload cancelled.</b>", parse_mode=ParseMode.HTML)
+                except Exception:
+                    pass
+            else:
+                try:
+                    await status_msg.edit_text(
+                        f"❌ SonyLIV download failed: <code>{html.escape(clean_ansi(exc)[:600])}</code>",
+                        parse_mode=ParseMode.HTML,
+                    )
+                except Exception:
+                    pass
         finally:
+            if cancel_watcher and not cancel_watcher.done():
+                cancel_watcher.cancel()
+            _kill_user_procs(user_id)
             SONYLIV_ACTIVE_TASKS.discard(user_id)
             SONYLIV_CANCEL_REQUESTS.discard(user_id)
             if thumb_path and os.path.exists(thumb_path):
