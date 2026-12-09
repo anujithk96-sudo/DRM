@@ -1,5 +1,4 @@
 import asyncio
-import glob
 import html
 import logging
 import os
@@ -21,7 +20,7 @@ SONYLIV_ACTIVE_TASKS = set()
 SONYLIV_QUALITIES = [360, 480, 720, 1080]
 ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*m")
 
-NETFLIX_URL_PATTERN = r"https?://(?:[a-zA-Z0-9-]+\.)*netflix\.com[^\s]*"
+ETVWIN_URL_PATTERN = r"https?://(?:[a-zA-Z0-9-]+\.)*etvwin\.com[^\s]*"
 
 
 def clean_ansi(text_val) -> str:
@@ -49,14 +48,14 @@ def format_duration(seconds: int) -> str:
 
 
 def is_sonyliv_url(url: str) -> bool:
-    """Check whether the given URL belongs to Netflix (kept name for compatibility)."""
+    """Check whether the given URL belongs to ETV Win (kept name for compatibility)."""
     host = (urlparse(url or "").hostname or "").lower().removeprefix("www.")
-    return host == "netflix.com" or host.endswith(".netflix.com")
+    return host == "etvwin.com" or host.endswith(".etvwin.com")
 
 
 def get_source_tag(url: str) -> str:
-    """Return NETFLIX tag for Netflix URLs."""
-    return "NETFLIX"
+    """Return ETVWIN tag for ETV Win URLs."""
+    return "ETVWIN"
 
 
 def parse_episode_details(title: str):
@@ -92,7 +91,7 @@ def parse_episode_details(title: str):
 
 
 def normalize_media_title(title: str, url: str = "", metadata: dict = None) -> str:
-    """Build a stable Series SxxExx Episode Title from extractor metadata and Netflix URLs."""
+    """Build a stable Series SxxExx Episode Title from extractor metadata and ETV Win URLs."""
     metadata = metadata or {}
     raw_title = str(title or metadata.get("title") or "Video").strip()
     series = (
@@ -143,7 +142,7 @@ def normalize_media_title(title: str, url: str = "", metadata: dict = None) -> s
 
 
 def generate_stylish_filename(title: str, resolution: str, extension: str = "mp4", url: str = "") -> str:
-    """Build a release-style filename while preserving real Netflix episode/promo titles."""
+    """Build a release-style filename for ETV Win videos."""
     def clean(value):
         value = re.sub(r"[\s\-_.,():'\[\]|/\\]+", ".", str(value or "Unknown"))
         return re.sub(r"[^A-Za-z0-9.]+", ".", value).strip(".") or "Unknown"
@@ -157,17 +156,17 @@ def generate_stylish_filename(title: str, resolution: str, extension: str = "mp4
     codec = "AAC" if res == "AUDIO" else "AAC2.0.H.264"
     ext = (extension or "mp4").lstrip(".")
 
-    if source == "NETFLIX":
-        return f"{clean(title)}.{clean(res)}.NETFLIX.WEB-DL.{codec}-Shitij.{ext}"
+    if source == "ETVWIN":
+        return f"{clean(title)}.{clean(res)}.ETVWIN.WEB-DL.{codec}-ETVWIN.{ext}"
 
     series, season, episode, episode_title = parse_episode_details(title)
-    return f"{clean(series)}.S{season:02d}E{episode:02d}.{clean(episode_title)}.{clean(res)}.{source}.WEB-DL.{codec}-Shitij.{ext}"
+    return f"{clean(series)}.S{season:02d}E{episode:02d}.{clean(episode_title)}.{clean(res)}.{source}.WEB-DL.{codec}-ETVWIN.{ext}"
 
 
 def build_full_caption(title: str, quality: str, size: int, elapsed: float, url: str) -> str:
     source = get_source_tag(url)
 
-    if source == "NETFLIX":
+    if source == "ETVWIN":
         raw_title = (title or "Video").strip()
 
         episode_patterns = [
@@ -194,15 +193,15 @@ def build_full_caption(title: str, quality: str, size: int, elapsed: float, url:
                 f"📺 **Episode:** S{season_no:02d}E{episode_no:02d} - {episode_name}\n"
                 f"📊 **Quality:** {quality}\n"
                 f"📦 **Size:** {format_size(size)}\n"
-                f"🌐 **Website:** Netflix"
+                f"🌐 **Website:** ETV Win"
             )
 
         return (
             f"🎬 **Title:** {raw_title}\n"
-            f"🎞 **Type:** Promo Clip\n"
+            f"🎞 **Type:** Episode / Clip\n"
             f"📊 **Quality:** {quality}\n"
             f"📦 **Size:** {format_size(size)}\n"
-            f"🌐 **Website:** Netflix"
+            f"🌐 **Website:** ETV Win"
         )
 
     series, season, episode, episode_title = parse_episode_details(title)
@@ -235,7 +234,6 @@ def _resolve_downloaded_file(ydl, info, work_dir, outtmpl_path):
     candidates = []
 
     if isinstance(info, dict):
-        # If playlist/entries exist, collect entries too
         entries = info.get("entries")
         if isinstance(entries, list):
             for ent in entries:
@@ -274,7 +272,6 @@ def _resolve_downloaded_file(ydl, info, work_dir, outtmpl_path):
                 if os.path.exists(p) and os.path.getsize(p) > 0:
                     return p
 
-    # Fallback: scan work_dir for the largest completed media file
     if work_dir and os.path.isdir(work_dir):
         found_files = []
         for root, _, files in os.walk(work_dir):
@@ -334,7 +331,7 @@ def register_sonyliv_handlers(
     user_links=None,
     **kwargs,
 ):
-    """Register Netflix URL and download handlers (handler name kept for compatibility)."""
+    """Register ETV Win URL and download handlers (handler name kept for compatibility)."""
     admin_ids = set(admin_ids or [])
     if isinstance(user_links, dict):
         SONYLIV_USER_URLS.update(user_links)
@@ -351,16 +348,16 @@ def register_sonyliv_handlers(
 
     @app.on_message(
         filters.private
-        & filters.regex(NETFLIX_URL_PATTERN)
+        & filters.regex(ETVWIN_URL_PATTERN)
         & ~filters.command(["start", "help", "settings", "cancel", "status"])
     )
     async def handle_sonyliv_url(client, message):
         user_id = message.from_user.id
-        url_match = re.search(NETFLIX_URL_PATTERN, message.text or "")
+        url_match = re.search(ETVWIN_URL_PATTERN, message.text or "")
         if not url_match:
             return
         url = url_match.group(0).rstrip(".,)")
-        status_msg = await message.reply_text("⏳ Fetching Netflix video info...")
+        status_msg = await message.reply_text("⏳ Fetching ETV Win video info...")
         try:
             opts = {
                 "quiet": True,
@@ -376,7 +373,7 @@ def register_sonyliv_handlers(
 
             info = await asyncio.to_thread(extract)
             norm_title = normalize_media_title(
-                info.get("title") or "Netflix Video", url=url, metadata=info
+                info.get("title") or "ETV Win Video", url=url, metadata=info
             )
             SONYLIV_USER_URLS[user_id] = {
                 "url": url,
@@ -390,7 +387,7 @@ def register_sonyliv_handlers(
             )
         except Exception as exc:
             await status_msg.edit_text(
-                f"❌ Could not fetch Netflix info: <code>{html.escape(clean_ansi(exc)[:500])}</code>",
+                f"❌ Could not fetch ETV Win info: <code>{html.escape(clean_ansi(exc)[:500])}</code>",
                 parse_mode=ParseMode.HTML,
             )
 
@@ -400,10 +397,10 @@ def register_sonyliv_handlers(
         quality = callback_query.data.split("|")[1]
         data = SONYLIV_USER_URLS.get(user_id)
         if not data:
-            await callback_query.answer("❌ Link expired. Send the Netflix URL again.", show_alert=True)
+            await callback_query.answer("❌ Link expired. Send the ETV Win URL again.", show_alert=True)
             return
         if user_id in SONYLIV_ACTIVE_TASKS and user_id not in admin_ids:
-            await callback_query.answer("⚠️ A Netflix task is already running.", show_alert=True)
+            await callback_query.answer("⚠️ An ETV Win task is already running.", show_alert=True)
             return
 
         SONYLIV_ACTIVE_TASKS.add(user_id)
@@ -413,7 +410,7 @@ def register_sonyliv_handlers(
         info_meta = data.get("info") or {}
 
         task_id = f"{user_id}_{uuid.uuid4().hex[:8]}"
-        work_dir = os.path.join("downloads", f"nf_{task_id}")
+        work_dir = os.path.join("downloads", f"etvwin_{task_id}")
         os.makedirs(work_dir, exist_ok=True)
         outtmpl_path = os.path.join(work_dir, "%(autonumber)s_%(id)s.%(ext)s")
         file_path = None
@@ -425,7 +422,7 @@ def register_sonyliv_handlers(
 
         status_msg = await client.send_message(
             chat_id=callback_query.message.chat.id,
-            text=f"⏳ Downloading Netflix ({html.escape(str(quality))})...",
+            text=f"⏳ Downloading ETV Win ({html.escape(str(quality))})...",
             parse_mode=ParseMode.HTML,
         )
 
@@ -500,7 +497,7 @@ def register_sonyliv_handlers(
                 try:
                     await sent_msg.copy(chat_id=database_channel_id)
                 except Exception:
-                    logger.exception("NETFLIX: failed to copy to database channel")
+                    logger.exception("ETVWIN: failed to copy to database channel")
             try:
                 await status_msg.delete()
             except Exception:
@@ -508,7 +505,7 @@ def register_sonyliv_handlers(
         except Exception as exc:
             try:
                 await status_msg.edit_text(
-                    f"❌ Netflix download failed: <code>{html.escape(clean_ansi(exc)[:600])}</code>",
+                    f"❌ ETV Win download failed: <code>{html.escape(clean_ansi(exc)[:600])}</code>",
                     parse_mode=ParseMode.HTML,
                 )
             except Exception:
