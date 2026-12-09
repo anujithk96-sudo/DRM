@@ -24,6 +24,7 @@ from aiohttp import web
 
 # Import Custom Handlers & Modules
 from jiohotstar import register_jiohotstar_handlers
+from SonyLIV import register_sonyliv_handlers, is_sonyliv_url
 from youtube_formats import (
     SUPPORTED_VIDEO_HEIGHTS,
     supported_quality_heights,
@@ -574,6 +575,19 @@ def is_premium(user_id):
         else:
             del PREMIUM_USERS[user_id]
     return False
+
+# SonyLIV-only URL/quality menu integration. Downloads reuse process_download
+# and the existing Telegram upload, cancellation, thumbnail and delivery flow.
+register_sonyliv_handlers(
+    app,
+    premium_check=is_premium,
+    user_links=USER_YTDL_LINKS,
+    user_names=USER_YTDL_NAMES,
+    user_thumbs=USER_YTDL_THUMBS,
+    user_destinations=USER_YTDL_DESTINATIONS,
+    parse_options=parse_download_options,
+    destination_from_flags=get_destination_from_flags,
+)
 
 def get_video_info(file_path):
     duration = 0
@@ -2356,7 +2370,7 @@ async def process_download(client, status_msg, user_id, user_name, url, custom_n
             [InlineKeyboardButton("✖️ Task Cancel", callback_data=f"cancel_dl_{user_id}")]
         ])
 
-        cookie_file_path = get_youtube_cookie_file()
+        cookie_file_path = None if is_sonyliv_url(url) else get_youtube_cookie_file()
 
         try:
             def fetch_thumbnail_metadata():
