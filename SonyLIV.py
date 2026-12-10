@@ -3,7 +3,10 @@ import html
 import logging
 import os
 import re
+import signal
+import subprocess
 import time
+import urllib.request
 from urllib.parse import urlparse
 
 import yt_dlp
@@ -16,8 +19,103 @@ logger = logging.getLogger(__name__)
 SONYLIV_USER_URLS = {}
 SONYLIV_CANCEL_REQUESTS = set()
 SONYLIV_ACTIVE_TASKS = set()
+SONYLIV_ACTIVE_PROCS = {}
 SONYLIV_QUALITIES = [280, 360, 480, 540, 720, 1080]
 ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*m")
+
+COMMON_LANG_NAMES = {
+    "af": "AFR",
+    "ar": "ARA",
+    "as": "ASM",
+    "bn": "BEN",
+    "bho": "BHO",
+    "cs": "CZE",
+    "da": "DAN",
+    "de": "GER",
+    "el": "GRE",
+    "en": "ENG",
+    "es": "SPA",
+    "fa": "PER",
+    "fi": "FIN",
+    "fil": "FIL",
+    "fr": "FRE",
+    "gu": "GUJ",
+    "he": "HEB",
+    "hi": "HIN",
+    "hu": "HUN",
+    "id": "IND",
+    "it": "ITA",
+    "ja": "JPN",
+    "kn": "KAN",
+    "ko": "KOR",
+    "mai": "MAI",
+    "ml": "MAL",
+    "mr": "MAR",
+    "ms": "MAY",
+    "ne": "NEP",
+    "nl": "DUT",
+    "no": "NOR",
+    "or": "ORI",
+    "pa": "PAN",
+    "pl": "POL",
+    "pt": "POR",
+    "ro": "ROM",
+    "ru": "RUS",
+    "sa": "SAN",
+    "si": "SIN",
+    "sv": "SWE",
+    "ta": "TAM",
+    "te": "TEL",
+    "th": "THA",
+    "tl": "TGL",
+    "tr": "TUR",
+    "uk": "UKR",
+    "ur": "URD",
+    "vi": "VIE",
+    "zh": "CHI",
+}
+
+
+class TaskCancelledError(Exception):
+    """Raised when a download or upload task is cancelled by user/admin."""
+
+
+def _register_proc(user_id: int, proc: subprocess.Popen):
+    procs = SONYLIV_ACTIVE_PROCS.setdefault(user_id, set())
+    procs.add(proc)
+
+
+def _unregister_proc(user_id: int, proc: subprocess.Popen):
+    procs = SONYLIV_ACTIVE_PROCS.get(user_id)
+    if procs:
+        procs.discard(proc)
+
+
+def _kill_user_procs(user_id: int):
+    procs = list(SONYLIV_ACTIVE_PROCS.get(user_id) or [])
+    for proc in procs:
+        try:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=1.5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+        except Exception:
+            pass
+    SONYLIV_ACTIVE_PROCS.pop(user_id, None)
+
+
+def _check_cancelled(user_id: int):
+    if user_id in SONYLIV_CANCEL_REQUESTS:
+        _kill_user_procs(user_id)
+        raise TaskCancelledError("Task cancelled by user.")
+
+
+def _build_cancel_keyboard(target_uid: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("🛑 Cancel", callback_data=f"sl_cancel_{target_uid}")]
+    ])
 
 
 def clean_ansi(text_val) -> str:
@@ -68,6 +166,92 @@ def is_sonyliv_url(url: str) -> bool:
 def get_source_tag(url: str) -> str:
     """Return SONYLIV tag for SonyLIV URLs."""
     return "SONYLIV"
+
+
+def _normalize_lang_code(raw_lang) -> str:
+    if not raw_lang:
+        return ""
+    code = str(raw_lang).strip().lower().replace("_", "-")
+    code = re.sub(r"[^a-z0-9-]", "", code)
+    if not code or code in {"none", "null", "und", "unknown", "misc"}:
+        return ""
+    return code
+
+
+def _lang_short_tag(lang_code: str) -> str:
+    code = _normalize_lang_code(lang_code)
+    if not code or code == "default":
+        return "DEF"
+    base = code.split("-")[0]
+    if code in COMMON_LANG_NAMES:
+        return COMMON_LANG_NAMES[code]
+    if base in COMMON_LANG_NAMES:
+        return COMMON_LANG_NAMES[base]
+    return base.upper()[:4]
+
+
+def extract_available_languages(info: dict) -> tuple[list, dict]:
+    """Automatically detect all available languages in order from yt-dlp info."""
+    langs = []
+    tags = {}
+    seen = set()
+
+    def _add_lang(raw_code):
+        code = _normalize_lang_code(raw_code)
+        if not code:
+            return
+        if code not in seen:
+            seen.add(code)
+            langs.append(code)
+            tags[code] = _lang_short_tag(code)
+
+    def _inspect_dict(d: dict):
+        if not isinstance(d, dict):
+            return
+        for fmt in d.get("formats") or []:
+            if not isinstance(fmt, dict):
+                continue
+            vcodec = (fmt.get("vcodec") or "").lower()
+            acodec = (fmt.get("acodec") or "").lower()
+            lang_val = (
+                fmt.get("language")
+                or fmt.get("lang")
+                or fmt.get("audio_lang")
+                or ""
+            )
+            if vcodec == "none" and acodec and acodec != "none":
+                _add_lang(lang_val)
+
+        if not langs:
+            for fmt in d.get("formats") or []:
+                if isinstance(fmt, dict):
+                    _add_lang(fmt.get("language") or fmt.get("lang") or "")
+
+        entries = d.get("entries")
+        if isinstance(entries, list):
+            for ent in entries:
+                if isinstance(ent, dict):
+                    _inspect_dict(ent)
+
+    _inspect_dict(info or {})
+
+    if not langs:
+        langs = ["default"]
+        tags["default"] = "DEF"
+
+    return langs, tags
+
+
+def _build_language_prompt_text(available_langs: list, lang_tags: dict) -> str:
+    lang_tags = lang_tags or {}
+    lang_list_str = ", ".join(
+        lang_tags.get(l) or _lang_short_tag(l) for l in available_langs
+    )
+    return (
+        f"✅ <b>Auto-detected Audio Languages:</b>\n"
+        f"{html.escape(lang_list_str)}\n\n"
+        f"👇 <b>Select your preferred quality:</b>"
+    )
 
 
 def parse_episode_details(title: str):
@@ -153,7 +337,13 @@ def normalize_media_title(title: str, url: str = "", metadata: dict = None) -> s
     return f"{series} S{season:02d}E{episode:02d} {episode_title}".strip()
 
 
-def generate_stylish_filename(title: str, resolution: str, extension: str = "mp4", url: str = "") -> str:
+def generate_stylish_filename(
+    title: str,
+    resolution: str,
+    extension: str = "mp4",
+    url: str = "",
+    languages: list = None,
+) -> str:
     """Build a release-style filename while preserving real SonyLIV episode/promo titles."""
     def clean(value):
         value = re.sub(r"[\s\-_.,():'\[\]]+", ".", str(value or "Unknown"))
@@ -165,18 +355,35 @@ def generate_stylish_filename(title: str, resolution: str, extension: str = "mp4
     if res in ("audio", "mp3"):
         res = "MP3.AUDIO"
     source = get_source_tag(url)
+    lang_tag = ""
+    if languages and languages != ["default"]:
+        lang_tag = "." + ".".join(clean(_lang_short_tag(l)) for l in languages)
     codec = "MP3" if res == "MP3.AUDIO" else "AAC2.0.H.264"
     ext = (extension or "mp4").lstrip(".")
 
     if source == "SONYLIV":
-        return f"{clean(title)}.{clean(res)}.SONYLIV.WEB-DL.{codec}-Shitij.{ext}"
+        return f"{clean(title)}.{clean(res)}{lang_tag}.SONYLIV.WEB-DL.{codec}-Shitij.{ext}"
 
     series, season, episode, episode_title = parse_episode_details(title)
-    return f"{clean(series)}.S{season:02d}E{episode:02d}.{clean(episode_title)}.{clean(res)}.{source}.WEB-DL.{codec}-Shitij.{ext}"
+    return f"{clean(series)}.S{season:02d}E{episode:02d}.{clean(episode_title)}.{clean(res)}{lang_tag}.{source}.WEB-DL.{codec}-Shitij.{ext}"
 
 
-def build_full_caption(title: str, quality: str, size: int, elapsed: float, url: str) -> str:
+def build_full_caption(
+    title: str,
+    quality: str,
+    size: int,
+    elapsed: float,
+    url: str,
+    languages: list = None,
+    lang_tags: dict = None,
+) -> str:
     source = get_source_tag(url)
+    lang_tags = lang_tags or {}
+    lang_text = (
+        "Default"
+        if not languages or languages == ["default"]
+        else ", ".join(lang_tags.get(l) or _lang_short_tag(l) for l in languages)
+    )
 
     if source == "SONYLIV":
         raw_title = (title or "Video").strip()
@@ -203,6 +410,7 @@ def build_full_caption(title: str, quality: str, size: int, elapsed: float, url:
             return (
                 f"🎬 **Serial Name:** {series_name}\n"
                 f"📺 **Episode:** S{season_no:02d}E{episode_no:02d} - {episode_name}\n"
+                f"🗣 **Audio:** {lang_text}\n"
                 f"📊 **Quality:** {quality}\n"
                 f"📦 **Size:** {format_size(size)}\n"
                 f"🌐 **Website:** SonyLIV"
@@ -211,6 +419,7 @@ def build_full_caption(title: str, quality: str, size: int, elapsed: float, url:
         return (
             f"🎬 **Title:** {raw_title}\n"
             f"🎞 **Type:** Promo Clip\n"
+            f"🗣 **Audio:** {lang_text}\n"
             f"📊 **Quality:** {quality}\n"
             f"📦 **Size:** {format_size(size)}\n"
             f"🌐 **Website:** SonyLIV"
@@ -220,6 +429,7 @@ def build_full_caption(title: str, quality: str, size: int, elapsed: float, url:
     return (
         f"🎬 **Serial Name:** {series}\n"
         f"📺 **Episode Title:** {episode_title}\n"
+        f"🗣 **Audio:** {lang_text}\n"
         f"📊 **Quality:** {quality}\n"
         f"📦 **Size:** {format_size(size)}\n"
         f"📚 **Season:** {season}\n"
@@ -229,15 +439,37 @@ def build_full_caption(title: str, quality: str, size: int, elapsed: float, url:
     )
 
 
-def build_sonyliv_format_string(quality: str) -> str:
-    """Fallback format selector so yt-dlp does not fail when a specific format is absent."""
+def build_sonyliv_format_string(quality: str, languages: list = None, all_audio: bool = False) -> str:
+    """Build yt-dlp format selector supporting chosen resolution/audio and selected language(s)."""
     q = str(quality or "best").strip().lower().rstrip("p")
+    selected_langs = [
+        _normalize_lang_code(l)
+        for l in (languages or [])
+        if _normalize_lang_code(l) and _normalize_lang_code(l) != "default"
+    ]
+
+    if all_audio:
+        lang_expr = "bestaudio"
+    elif selected_langs:
+        lang_clauses = []
+        for l in selected_langs:
+            base = l.split("-")[0]
+            lang_clauses.append(f"bestaudio[language={l}]")
+            lang_clauses.append(f"bestaudio[language^={base}]")
+        lang_expr = "/".join(dict.fromkeys(lang_clauses))
+    else:
+        lang_expr = "bestaudio"
+
     if q in ("mp3", "audio"):
-        return "bestaudio/best"
+        return f"({lang_expr})/bestaudio/best"
     if q.isdigit():
         h = int(q)
-        return f"bestvideo[height<={h}]+bestaudio/best[height<={h}]/bestvideo+bestaudio/best"
-    return "bestvideo+bestaudio/best"
+        return (
+            f"bestvideo[height<={h}]+({lang_expr})/"
+            f"bestvideo[height<={h}]+bestaudio/"
+            f"best[height<={h}]/best"
+        )
+    return f"bestvideo+({lang_expr})/bestvideo+bestaudio/best"
 
 
 def _resolve_downloaded_file(ydl, info, outtmpl_path):
@@ -256,17 +488,247 @@ def _resolve_downloaded_file(ydl, info, outtmpl_path):
     return candidate
 
 
+def _run_cancellable_subprocess(cmd: list, user_id: int, timeout: int = 25):
+    """Run subprocess (ffprobe/ffmpeg) that immediately terminates if cancelled."""
+    _check_cancelled(user_id)
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    _register_proc(user_id, proc)
+    deadline = time.time() + timeout
+    try:
+        while proc.poll() is None:
+            if user_id in SONYLIV_CANCEL_REQUESTS:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=1.5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                raise TaskCancelledError("Task cancelled by user.")
+            if time.time() > deadline:
+                proc.kill()
+                raise TimeoutError("Subprocess timed out.")
+            time.sleep(0.1)
+        out, err = proc.communicate(timeout=2)
+        _check_cancelled(user_id)
+        return proc.returncode, out, err
+    finally:
+        _unregister_proc(user_id, proc)
+
+
+def _get_video_duration_and_dims(file_path: str, meta: dict = None, user_id: int = None):
+    """Return (duration_sec, width, height) using metadata first, falling back to ffprobe."""
+    if user_id is not None:
+        _check_cancelled(user_id)
+    meta = meta or {}
+    duration = int(round(float(meta.get("duration") or 0)))
+    width = int(meta.get("width") or 0)
+    height = int(meta.get("height") or 0)
+
+    if duration <= 0 or width <= 0 or height <= 0:
+        try:
+            cmd = [
+                "ffprobe",
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=width,height:format=duration",
+                "-of",
+                "default=noprint_wrappers=1",
+                file_path,
+            ]
+            if user_id is not None:
+                rc, stdout, _ = _run_cancellable_subprocess(cmd, user_id, timeout=20)
+            else:
+                res = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+                rc, stdout = res.returncode, res.stdout
+            if rc == 0:
+                for line in stdout.splitlines():
+                    if "=" not in line:
+                        continue
+                    k, v = line.split("=", 1)
+                    v = v.strip()
+                    if k == "duration" and duration <= 0:
+                        try:
+                            duration = int(round(float(v)))
+                        except ValueError:
+                            pass
+                    elif k == "width" and width <= 0:
+                        try:
+                            width = int(float(v))
+                        except ValueError:
+                            pass
+                    elif k == "height" and height <= 0:
+                        try:
+                            height = int(float(v))
+                        except ValueError:
+                            pass
+        except TaskCancelledError:
+            raise
+        except Exception:
+            pass
+
+    return max(0, duration), max(0, width), max(0, height)
+
+
+def _fit_jpeg_thumb(src_image_path: str, dst_jpeg_path: str, user_id: int = None) -> str:
+    """Convert/scale image to Telegram-friendly JPEG (<=320px side, <200KB)."""
+    if user_id is not None:
+        _check_cancelled(user_id)
+    try:
+        cmd = [
+            "ffmpeg",
+            "-y",
+            "-i",
+            src_image_path,
+            "-vf",
+            "scale='if(gt(iw,ih),320,-2)':'if(gt(iw,ih),-2,320)'",
+            "-q:v",
+            "4",
+            dst_jpeg_path,
+        ]
+        if user_id is not None:
+            rc, _, _ = _run_cancellable_subprocess(cmd, user_id, timeout=20)
+        else:
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+            rc = res.returncode
+        if rc == 0 and os.path.exists(dst_jpeg_path) and os.path.getsize(dst_jpeg_path) > 0:
+            return dst_jpeg_path
+    except TaskCancelledError:
+        raise
+    except Exception:
+        pass
+    return None
+
+
+def _prepare_video_thumbnail(
+    file_path: str,
+    meta: dict = None,
+    duration_sec: int = 0,
+    out_dir: str = "downloads",
+    user_id: int = None,
+):
+    """Prefer original thumbnail; if unavailable, extract a frame at ~10s from the video."""
+    if user_id is not None:
+        _check_cancelled(user_id)
+    meta = meta or {}
+    base_name = f"thumb_{os.getpid()}_{int(time.time() * 1000)}"
+    raw_thumb = os.path.join(out_dir, f"{base_name}_raw")
+    final_thumb = os.path.join(out_dir, f"{base_name}.jpg")
+
+    thumb_urls = []
+    if meta.get("thumbnail"):
+        thumb_urls.append(meta["thumbnail"])
+    thumbs_list = meta.get("thumbnails") or []
+    if isinstance(thumbs_list, list):
+        sorted_thumbs = sorted(
+            [t for t in thumbs_list if isinstance(t, dict) and t.get("url")],
+            key=lambda x: ((x.get("width") or 0) * (x.get("height") or 0)),
+            reverse=True,
+        )
+        for t in sorted_thumbs:
+            if t["url"] not in thumb_urls:
+                thumb_urls.append(t["url"])
+
+    for t_url in thumb_urls:
+        if user_id is not None:
+            _check_cancelled(user_id)
+        try:
+            req = urllib.request.Request(t_url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=15) as resp, open(raw_thumb, "wb") as out_f:
+                out_f.write(resp.read())
+            fitted = _fit_jpeg_thumb(raw_thumb, final_thumb, user_id=user_id)
+            if fitted:
+                return fitted
+        except TaskCancelledError:
+            raise
+        except Exception:
+            pass
+        finally:
+            if os.path.exists(raw_thumb):
+                try:
+                    os.remove(raw_thumb)
+                except OSError:
+                    pass
+
+    if user_id is not None:
+        _check_cancelled(user_id)
+
+    seek_sec = 10
+    if duration_sec > 0 and duration_sec <= 10:
+        seek_sec = max(1, duration_sec // 2)
+
+    try:
+        cmd = [
+            "ffmpeg",
+            "-y",
+            "-ss",
+            str(seek_sec),
+            "-i",
+            file_path,
+            "-frames:v",
+            "1",
+            "-vf",
+            "scale='if(gt(iw,ih),320,-2)':'if(gt(iw,ih),-2,320)'",
+            "-q:v",
+            "4",
+            final_thumb,
+        ]
+        if user_id is not None:
+            rc, _, _ = _run_cancellable_subprocess(cmd, user_id, timeout=25)
+        else:
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=25)
+            rc = res.returncode
+        if rc == 0 and os.path.exists(final_thumb) and os.path.getsize(final_thumb) > 0:
+            return final_thumb
+    except TaskCancelledError:
+        raise
+    except Exception:
+        pass
+
+    return None
+
+
 def _build_quality_keyboard():
     rows = []
     for i in range(0, len(SONYLIV_QUALITIES), 2):
         pair = SONYLIV_QUALITIES[i : i + 2]
         rows.append([
-            InlineKeyboardButton(f"📹 {q}p", callback_data=f"sl_dl|{q}")
+            InlineKeyboardButton(f"📹 {q}p", callback_data=f"sl_q|{q}")
             for q in pair
         ])
     rows.append([
-        InlineKeyboardButton("🎵 MP3 Audio", callback_data="sl_dl|mp3"),
-        InlineKeyboardButton("🎬 Best Quality", callback_data="sl_dl|best"),
+        InlineKeyboardButton("🎵 MP3 Audio", callback_data="sl_q|mp3"),
+        InlineKeyboardButton("🎬 Best Quality", callback_data="sl_q|best"),
+    ])
+    return InlineKeyboardMarkup(rows)
+
+
+def _build_language_keyboard(available_langs: list, selected_langs: set, lang_tags: dict = None):
+    """Build ordered language buttons one below another (e.g., MAL Audio, then TAM Audio)."""
+    lang_tags = lang_tags or {}
+    rows = []
+    for lang in available_langs:
+        is_checked = lang in selected_langs
+        mark = "☑️" if is_checked else "⬜"
+        short_tag = lang_tags.get(lang) or _lang_short_tag(lang)
+        rows.append([
+            InlineKeyboardButton(f"{mark} {short_tag} Audio", callback_data=f"sl_ltog|{lang}")
+        ])
+
+    rows.append([
+        InlineKeyboardButton("🚀 Start Download with Selected", callback_data="sl_ldone")
+    ])
+    rows.append([
+        InlineKeyboardButton("🌐 Download All Audio (Multi-Audio)", callback_data="sl_lall_dl")
+    ])
+    rows.append([
+        InlineKeyboardButton("⬅️ Back to Quality", callback_data="sl_back_q")
     ])
     return InlineKeyboardMarkup(rows)
 
@@ -292,7 +754,15 @@ def register_sonyliv_handlers(
         target_uid = int(callback_query.data.split("_")[2])
         if uid == target_uid or uid in admin_ids:
             SONYLIV_CANCEL_REQUESTS.add(target_uid)
-            await callback_query.answer("⚠️ Cancellation requested...", show_alert=True)
+            _kill_user_procs(target_uid)
+            await callback_query.answer("🛑 Cancelling download/upload...", show_alert=False)
+            try:
+                await callback_query.message.edit_text(
+                    "🛑 <b>Cancelling task...</b>",
+                    parse_mode=ParseMode.HTML,
+                )
+            except Exception:
+                pass
         else:
             await callback_query.answer("❌ Not authorized.", show_alert=True)
 
@@ -325,10 +795,15 @@ def register_sonyliv_handlers(
             norm_title = normalize_media_title(
                 info.get("title") or "SonyLIV Video", url=url, metadata=info
             )
+            available_langs, lang_tags = extract_available_languages(info)
             SONYLIV_USER_URLS[user_id] = {
                 "url": url,
                 "title": norm_title,
                 "info": info,
+                "available_langs": available_langs,
+                "lang_tags": lang_tags,
+                "selected_quality": None,
+                "selected_langs": {available_langs[0]} if available_langs else set(),
             }
             await status_msg.edit_text(
                 f"🎬 <b>{html.escape(norm_title)}</b>\n\n👇 <b>Select quality:</b>",
@@ -341,19 +816,94 @@ def register_sonyliv_handlers(
                 parse_mode=ParseMode.HTML,
             )
 
-    @app.on_callback_query(filters.regex(r"^sl_dl\|"))
-    async def download_sonyliv_callback(client, callback_query: CallbackQuery):
+    @app.on_callback_query(filters.regex(r"^sl_q\|"))
+    async def select_sonyliv_quality(client, callback_query: CallbackQuery):
         user_id = callback_query.from_user.id
         quality = callback_query.data.split("|")[1]
         data = SONYLIV_USER_URLS.get(user_id)
         if not data:
-            await callback_query.answer("❌ Link expired. Send the SonyLIV URL again.", show_alert=True)
-            return
-        if user_id in SONYLIV_ACTIVE_TASKS and user_id not in admin_ids:
-            await callback_query.answer("⚠️ A SonyLIV task is already running.", show_alert=True)
+            await callback_query.answer("❌ Link expired. Send the URL again.", show_alert=True)
             return
 
+        available_langs = data.get("available_langs") or ["default"]
+        lang_tags = data.get("lang_tags") or {}
+        data["selected_quality"] = quality
+        if not data.get("selected_langs"):
+            data["selected_langs"] = {available_langs[0]}
+
+        await callback_query.message.edit_text(
+            _build_language_prompt_text(available_langs, lang_tags),
+            reply_markup=_build_language_keyboard(available_langs, data["selected_langs"], lang_tags),
+            parse_mode=ParseMode.HTML,
+        )
+        await callback_query.answer()
+
+    @app.on_callback_query(filters.regex(r"^sl_back_q$"))
+    async def back_to_sonyliv_qualities(client, callback_query: CallbackQuery):
+        user_id = callback_query.from_user.id
+        data = SONYLIV_USER_URLS.get(user_id)
+        if not data:
+            await callback_query.answer("❌ Link expired. Send the URL again.", show_alert=True)
+            return
+        await callback_query.message.edit_text(
+            f"🎬 <b>{html.escape(data['title'])}</b>\n\n👇 <b>Select quality:</b>",
+            reply_markup=_build_quality_keyboard(),
+            parse_mode=ParseMode.HTML,
+        )
+        await callback_query.answer()
+
+    @app.on_callback_query(filters.regex(r"^sl_ltog\|"))
+    async def toggle_sonyliv_language(client, callback_query: CallbackQuery):
+        user_id = callback_query.from_user.id
+        lang = callback_query.data.split("|", 1)[1]
+        data = SONYLIV_USER_URLS.get(user_id)
+        if not data:
+            await callback_query.answer("❌ Link expired. Send the URL again.", show_alert=True)
+            return
+
+        selected = data.setdefault("selected_langs", set())
+        if lang in selected:
+            selected.remove(lang)
+        else:
+            selected.add(lang)
+
+        available_langs = data.get("available_langs") or ["default"]
+        lang_tags = data.get("lang_tags") or {}
+
+        await callback_query.message.edit_text(
+            _build_language_prompt_text(available_langs, lang_tags),
+            reply_markup=_build_language_keyboard(available_langs, selected, lang_tags),
+            parse_mode=ParseMode.HTML,
+        )
+        await callback_query.answer()
+
+    @app.on_callback_query(filters.regex(r"^(sl_ldone|sl_lall_dl)$"))
+    async def download_sonyliv_callback(client, callback_query: CallbackQuery):
+        user_id = callback_query.from_user.id
+        data = SONYLIV_USER_URLS.get(user_id)
+        if not data:
+            await callback_query.answer("❌ Link expired. Send the URL again.", show_alert=True)
+            return
+        if user_id in SONYLIV_ACTIVE_TASKS and user_id not in admin_ids:
+            await callback_query.answer("⚠️ A task is already running.", show_alert=True)
+            return
+
+        SONYLIV_CANCEL_REQUESTS.discard(user_id)
+        _kill_user_procs(user_id)
         SONYLIV_ACTIVE_TASKS.add(user_id)
+
+        quality = data.get("selected_quality") or "best"
+        available_langs = data.get("available_langs") or ["default"]
+        lang_tags = data.get("lang_tags") or {}
+        download_all_audio = callback_query.data == "sl_lall_dl"
+
+        if download_all_audio:
+            chosen_langs = list(available_langs)
+        else:
+            chosen_langs = [l for l in available_langs if l in (data.get("selected_langs") or set())]
+            if not chosen_langs:
+                chosen_langs = ["default"]
+
         start_ts = time.time()
         url = data["url"]
         norm_title = data["title"]
@@ -361,7 +911,8 @@ def register_sonyliv_handlers(
         os.makedirs("downloads", exist_ok=True)
         outtmpl_path = "downloads/%(title)s.%(ext)s"
         file_path = None
-        loop = asyncio.get_running_loop()
+        thumb_path = None
+        cancel_markup = _build_cancel_keyboard(user_id)
 
         try:
             await callback_query.message.delete()
@@ -369,23 +920,44 @@ def register_sonyliv_handlers(
             pass
 
         quality_label = "MP3 Audio" if str(quality).lower() in ("mp3", "audio") else str(quality)
+        lang_summary = (
+            "Multi-Audio"
+            if download_all_audio
+            else ("Default" if chosen_langs == ["default"] else ", ".join(lang_tags.get(l) or _lang_short_tag(l) for l in chosen_langs))
+        )
         status_msg = await client.send_message(
             chat_id=callback_query.message.chat.id,
-            text=f"⏳ Starting SonyLIV download ({html.escape(quality_label)})...",
+            text=(
+                f"⏳ Starting download ({html.escape(quality_label)}) "
+                f"[{html.escape(lang_summary)}]..."
+            ),
+            reply_markup=cancel_markup,
             parse_mode=ParseMode.HTML,
         )
 
         last_edit_ts = [0.0]
+        cancel_watcher = None
 
-        async def _safe_edit(text_val: str):
+        async def _safe_edit(text_val: str, reply_markup=cancel_markup):
+            if user_id in SONYLIV_CANCEL_REQUESTS:
+                return
             try:
-                await status_msg.edit_text(text_val, parse_mode=ParseMode.HTML)
+                await status_msg.edit_text(text_val, reply_markup=reply_markup, parse_mode=ParseMode.HTML)
             except Exception:
                 pass
 
+        async def _watch_cancel_flag():
+            """Poll cancel flag so cancellation triggers even between progress ticks."""
+            while user_id in SONYLIV_ACTIVE_TASKS:
+                if user_id in SONYLIV_CANCEL_REQUESTS:
+                    _kill_user_procs(user_id)
+                    return
+                await asyncio.sleep(0.25)
+
+        cancel_watcher = asyncio.create_task(_watch_cancel_flag())
+
         def _dl_progress_hook(d: dict):
-            if user_id in SONYLIV_CANCEL_REQUESTS:
-                raise RuntimeError("Download cancelled by user.")
+            _check_cancelled(user_id)
             status = d.get("status")
             now = time.time()
             if status == "downloading":
@@ -400,25 +972,31 @@ def register_sonyliv_handlers(
                 bar = build_progress_bar(pct)
                 eta_str = format_duration(int(eta)) if eta is not None else "N/A"
                 msg_text = (
-                    f"⬇️ <b>Downloading SonyLIV ({html.escape(quality_label)})...</b>\n"
+                    f"⬇️ <b>Downloading ({html.escape(quality_label)})...</b>\n"
                     f"<code>[{bar}] {pct:.1f}%</code>\n"
                     f"📦 <b>Size:</b> {format_size(downloaded)} / {format_size(total) if total else 'Unknown'}\n"
                     f"🚀 <b>Bitrate / Speed:</b> {html.escape(format_bitrate(speed))}\n"
                     f"⏳ <b>ETA:</b> {eta_str}"
                 )
-                asyncio.run_coroutine_threadsafe(_safe_edit(msg_text), loop)
+                try:
+                    asyncio.run_coroutine_threadsafe(_safe_edit(msg_text), asyncio.get_running_loop())
+                except RuntimeError:
+                    pass
             elif status == "finished":
+                _check_cancelled(user_id)
                 msg_text = (
                     f"⚙️ <b>Processing downloaded file ({html.escape(quality_label)})...</b>\n"
                     f"<code>[████████████] 100.0%</code>"
                 )
-                asyncio.run_coroutine_threadsafe(_safe_edit(msg_text), loop)
+                try:
+                    asyncio.run_coroutine_threadsafe(_safe_edit(msg_text), asyncio.get_running_loop())
+                except RuntimeError:
+                    pass
 
         up_state = {"last_ts": 0.0, "last_bytes": 0}
 
         async def _upload_progress(current: int, total: int):
-            if user_id in SONYLIV_CANCEL_REQUESTS:
-                raise RuntimeError("Upload cancelled by user.")
+            _check_cancelled(user_id)
             now = time.time()
             if now - up_state["last_ts"] < 2.0 and current < total:
                 return
@@ -438,9 +1016,10 @@ def register_sonyliv_handlers(
             await _safe_edit(msg_text)
 
         try:
+            _check_cancelled(user_id)
             is_audio = str(quality).lower() in ("mp3", "audio")
             opts = {
-                "format": build_sonyliv_format_string(quality),
+                "format": build_sonyliv_format_string(quality, chosen_langs, all_audio=download_all_audio),
                 "outtmpl": outtmpl_path,
                 "noplaylist": True,
                 "nocheckcertificate": True,
@@ -456,11 +1035,15 @@ def register_sonyliv_handlers(
                 ]
 
             def run_dl():
+                _check_cancelled(user_id)
                 with yt_dlp.YoutubeDL(opts) as ydl:
                     inf = ydl.extract_info(url, download=True)
+                    _check_cancelled(user_id)
                     return _resolve_downloaded_file(ydl, inf, outtmpl_path), inf
 
             downloaded_file, dl_info = await asyncio.to_thread(run_dl)
+            _check_cancelled(user_id)
+
             if not downloaded_file or not os.path.exists(downloaded_file):
                 raise RuntimeError("Downloaded file not found.")
 
@@ -470,7 +1053,9 @@ def register_sonyliv_handlers(
                 url=url,
                 metadata=dl_info or info_meta,
             )
-            styled_name = generate_stylish_filename(final_title, quality, extension=ext, url=url)
+            styled_name = generate_stylish_filename(
+                final_title, quality, extension=ext, url=url, languages=chosen_langs
+            )
             final_path = os.path.join("downloads", styled_name)
             if os.path.abspath(downloaded_file) != os.path.abspath(final_path):
                 if os.path.exists(final_path):
@@ -478,10 +1063,20 @@ def register_sonyliv_handlers(
                 os.rename(downloaded_file, final_path)
             file_path = final_path
 
+            _check_cancelled(user_id)
             size_bytes = os.path.getsize(file_path)
             elapsed = time.time() - start_ts
-            caption = build_full_caption(final_title, quality_label, size_bytes, elapsed, url)
+            caption = build_full_caption(
+                final_title,
+                quality_label,
+                size_bytes,
+                elapsed,
+                url,
+                languages=chosen_langs,
+                lang_tags=lang_tags,
+            )
 
+            _check_cancelled(user_id)
             if is_audio:
                 sent_msg = await client.send_audio(
                     chat_id=callback_query.message.chat.id,
@@ -491,27 +1086,74 @@ def register_sonyliv_handlers(
                     progress=_upload_progress,
                 )
             else:
-                sent_msg = await client.send_video(
-                    chat_id=callback_query.message.chat.id,
-                    video=file_path,
-                    file_name=styled_name,
-                    caption=caption,
-                    progress=_upload_progress,
+                merged_meta = dict(info_meta)
+                merged_meta.update(dl_info or {})
+                video_duration, video_width, video_height = await asyncio.to_thread(
+                    _get_video_duration_and_dims, file_path, merged_meta, user_id
                 )
+                _check_cancelled(user_id)
+                thumb_path = await asyncio.to_thread(
+                    _prepare_video_thumbnail, file_path, merged_meta, video_duration, "downloads", user_id
+                )
+                _check_cancelled(user_id)
+                send_kwargs = {
+                    "chat_id": callback_query.message.chat.id,
+                    "video": file_path,
+                    "file_name": styled_name,
+                    "caption": caption,
+                    "progress": _upload_progress,
+                }
+                if video_duration > 0:
+                    send_kwargs["duration"] = video_duration
+                if video_width > 0:
+                    send_kwargs["width"] = video_width
+                if video_height > 0:
+                    send_kwargs["height"] = video_height
+                if thumb_path and os.path.exists(thumb_path):
+                    send_kwargs["thumb"] = thumb_path
+
+                sent_msg = await client.send_video(**send_kwargs)
+
+            _check_cancelled(user_id)
             if sent_msg and database_channel_id:
                 try:
                     await sent_msg.copy(chat_id=database_channel_id)
                 except Exception:
                     logger.exception("SonyLIV: failed to copy to database channel")
-            await status_msg.delete()
+            try:
+                await status_msg.delete()
+            except Exception:
+                pass
+        except TaskCancelledError:
+            try:
+                await status_msg.edit_text("🛑 <b>Download / Upload cancelled.</b>", parse_mode=ParseMode.HTML)
+            except Exception:
+                pass
         except Exception as exc:
-            await status_msg.edit_text(
-                f"❌ SonyLIV download failed: <code>{html.escape(clean_ansi(exc)[:600])}</code>",
-                parse_mode=ParseMode.HTML,
-            )
+            if user_id in SONYLIV_CANCEL_REQUESTS:
+                try:
+                    await status_msg.edit_text("🛑 <b>Download / Upload cancelled.</b>", parse_mode=ParseMode.HTML)
+                except Exception:
+                    pass
+            else:
+                try:
+                    await status_msg.edit_text(
+                        f"❌ SonyLIV download failed: <code>{html.escape(clean_ansi(exc)[:600])}</code>",
+                        parse_mode=ParseMode.HTML,
+                    )
+                except Exception:
+                    pass
         finally:
+            if cancel_watcher and not cancel_watcher.done():
+                cancel_watcher.cancel()
+            _kill_user_procs(user_id)
             SONYLIV_ACTIVE_TASKS.discard(user_id)
             SONYLIV_CANCEL_REQUESTS.discard(user_id)
+            if thumb_path and os.path.exists(thumb_path):
+                try:
+                    os.remove(thumb_path)
+                except OSError:
+                    pass
             if file_path and os.path.exists(file_path):
                 try:
                     os.remove(file_path)
