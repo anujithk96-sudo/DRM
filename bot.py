@@ -26,6 +26,7 @@ from aiohttp import web
 from jiohotstar import register_jiohotstar_handlers
 from SonyLIV import register_sonyliv_handlers, is_sonyliv_url
 from Netflix import register_netflix_handlers
+from recording import register_recording_handlers
 from youtube_formats import (
     SUPPORTED_VIDEO_HEIGHTS,
     supported_quality_heights,
@@ -3014,6 +3015,10 @@ async def process_renamed_file(client, status_msg, user_id, user_name, original_
             os.remove(auto_thumb_path)
     finally:
         finish_task(user_id)
+
+# Register duration-limited recording handlers.
+register_recording_handlers(app, globals())
+
 
 async def main():
     await start_web_server()
