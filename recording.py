@@ -1,12 +1,10 @@
-"""Duration-limited recording for accessible, authorized HTTP(S) media streams.
+"""Duration-limited HLS/HTTP recording and Telegram upload.
 
-Registered by bot.py through register_recording_handlers(). Uses the bot's
-existing Pyrogram client, task cancellation helpers, thumbnail helpers and
-branding utilities. DRM-protected streams are not bypassed.
+The /record handler is registered by bot.py. It captures only publicly
+accessible, authorized streams; DRM protection is not bypassed.
 """
 
 import asyncio
-import glob
 import logging
 import os
 import re
@@ -14,7 +12,6 @@ import shutil
 import time
 from urllib.parse import urlparse
 
-import yt_dlp
 from pyrogram import filters
 from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 
@@ -22,54 +19,45 @@ log = logging.getLogger(__name__)
 
 
 def _parse_duration(value: str) -> int:
-    parts = [int(part) for part in value.split(":")]
+    try:
+        parts = [int(part) for part in value.split(":")]
+    except (TypeError, ValueError):
+        raise ValueError("Invalid duration")
     if len(parts) == 3:
-        seconds = parts[0] * 3600 + parts[1] * 60 + parts[2]
+        hours, minutes, seconds = parts
+        if minutes > 59 or seconds > 59:
+            raise ValueError("Invalid HH:MM:SS duration")
+        total = hours * 3600 + minutes * 60 + seconds
     elif len(parts) == 2:
-        seconds = parts[0] * 60 + parts[1]
+        minutes, seconds = parts
+        if seconds > 59:
+            raise ValueError("Invalid MM:SS duration")
+        total = minutes * 60 + seconds
     elif len(parts) == 1:
-        seconds = parts[0]
+        total = parts[0]
     else:
         raise ValueError("Invalid duration")
-    if not 1 <= seconds <= 3600:
+    if not 1 <= total <= 3600:
         raise ValueError("Duration must be between 1 and 3600 seconds")
-    return seconds
+    return total
 
 
 def _safe_title(value: str) -> str:
-    value = re.sub(r"[\\/:*?\"<>|\x00-\x1f]+", "_", value or "recording")
+    value = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "_", value or "recording")
     value = re.sub(r"\s+", " ", value).strip(" ._")
-    return (value or "recording")[:140]
+    return (value or "recording")[:120]
 
 
-def _find_output(info: dict, ydl, output_template: str) -> str | None:
-    candidates = []
-    requested = info.get("requested_downloads") or []
-    for item in requested:
-        path = item.get("filepath") or item.get("_filename")
-        if path:
-            candidates.append(path)
-    try:
-        candidates.append(ydl.prepare_filename(info))
-    except Exception:
-        pass
-    for path in candidates:
-        if path and os.path.isfile(path):
-            return path
-        if path:
-            root, _ = os.path.splitext(path)
-            for ext in (".mp4", ".mkv", ".webm", ".mov", ".ts"):
-                if os.path.isfile(root + ext):
-                    return root + ext
-    root = os.path.splitext(output_template)[0]
-    matches = [p for p in glob.glob(root + ".*") if os.path.isfile(p) and not p.endswith((".part", ".ytdl"))]
-    return max(matches, key=os.path.getmtime) if matches else None
+def _format_duration(seconds: int) -> str:
+    seconds = max(0, int(seconds))
+    hours, remainder = divmod(seconds, 3600)
+    minutes, secs = divmod(remainder, 60)
+    return f"{hours:02d}:{minutes:02d}:{secs:02d}"
 
 
 def register_recording_handlers(app, bot_globals):
-    """Attach /record handler; bot_globals supplies existing shared bot helpers."""
+    """Register /record using the bot's shared cancellation and upload helpers."""
     banned_users = bot_globals.get("BANNED_USERS", set())
-    admins = set(bot_globals.get("ADMINS", []))
     register_task = bot_globals["register_task"]
     finish_task = bot_globals["finish_task"]
     task_cancelled = bot_globals["task_cancelled"]
@@ -93,20 +81,26 @@ def register_recording_handlers(app, bot_globals):
         args = (message.text or "").split(maxsplit=3)
         if len(args) < 4:
             await message.reply_text(
-                "❌ **Usage:**\n`/record URL 00:00:10 title`\n\n"
-                "Duration: 1 second to 1 hour."
+                "🎥 **M3U8 Recording**\n\n"
+                "**Usage:**\n`/record URL DURATION TITLE`\n\n"
+                "**Example:**\n"
+                "`/record https://example.com/playlist.m3u8 00:00:10 test`\n\n"
+                "⏱ Duration format: `HH:MM:SS`\n"
+                "Maximum recording duration: `01:00:00`"
             )
             return
 
         url, duration_text, title = args[1], args[2], _safe_title(args[3])
         parsed = urlparse(url)
         if parsed.scheme not in ("http", "https") or not parsed.hostname:
-            await message.reply_text("❌ Please provide a valid public HTTP(S) URL.")
+            await message.reply_text("❌ Please provide a valid public HTTP(S) M3U8/stream URL.")
             return
         try:
             seconds = _parse_duration(duration_text)
-        except (TypeError, ValueError):
-            await message.reply_text("❌ Duration must be 1–3600 seconds, e.g. `00:00:10`.")
+        except ValueError:
+            await message.reply_text(
+                "❌ Invalid duration. Use `HH:MM:SS`, for example `00:00:10`."
+            )
             return
 
         max_tasks = int(bot_globals.get("USER_TASK_LIMIT", 5))
@@ -120,95 +114,112 @@ def register_recording_handlers(app, bot_globals):
 
         os.makedirs("downloads/recordings", exist_ok=True)
         task_event = register_task(user_id)
+        output_path = os.path.abspath(
+            os.path.join("downloads", "recordings", f"{_safe_title(title)}_{user_id}_{int(time.time())}.mp4")
+        )
         status = await message.reply_text(
-            f"🎥 **Recording started**\n🎬 {title}\n⏱ Duration: `{duration_text}`\n\n🔎 Reading stream information...",
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("✖️ Cancel Recording", callback_data=f"cancel_dl_{user_id}")]])
+            f"🔴 **Recording Starting...**\n"
+            f"🎬 Title: `{title}`\n"
+            f"⏱ Duration: `{_format_duration(seconds)}`\n\n"
+            "📡 Connecting to stream...",
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton("✖️ Cancel Recording", callback_data=f"cancel_dl_{user_id}")
+            ]])
         )
-        output_template = os.path.abspath(
-            os.path.join("downloads", "recordings", f"record_{user_id}_{int(time.time())}.%(ext)s")
-        )
-        downloaded_path = None
+
+        process = None
         thumb_path = None
-        worker = None
         try:
-            def check_cancel():
-                if task_cancelled(user_id) or task_event.is_set():
-                    raise yt_dlp.utils.DownloadError("Recording cancelled by user")
-
-            def progress_hook(_data):
-                check_cancel()
-
-            ydl_opts = {
-                "format": "bestvideo*+bestaudio/best",
-                "outtmpl": output_template,
-                "merge_output_format": "mp4",
-                "noplaylist": True,
-                "quiet": True,
-                "no_warnings": True,
-                "overwrites": True,
-                "continuedl": False,
-                "download_ranges": lambda _info, _ydl: [{"start_time": 0, "end_time": seconds}],
-                "force_keyframes_at_cuts": True,
-                "progress_hooks": [progress_hook],
-                "socket_timeout": 20,
-                "retries": 3,
-                "fragment_retries": 3,
-            }
-
+            raise_if_task_cancelled(user_id)
             await status.edit_text(
-                f"🎥 **Recording:** {title}\n⏱ Requested duration: `{duration_text}`\n⬇️ Downloading the requested segment...",
-                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("✖️ Cancel Recording", callback_data=f"cancel_dl_{user_id}")]])
+                f"🔴 **Recording in progress...**\n"
+                f"🎬 Title: `{title}`\n"
+                f"⏱ Target: `{_format_duration(seconds)}`\n\n"
+                "📥 Capturing the live stream. Please wait.",
+                reply_markup=InlineKeyboardMarkup([[
+                    InlineKeyboardButton("✖️ Cancel Recording", callback_data=f"cancel_dl_{user_id}")
+                ]])
             )
 
-            def do_download():
-                check_cancel()
-                with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                    info = ydl.extract_info(url, download=True)
-                    path = _find_output(info, ydl, output_template)
-                check_cancel()
-                return info, path
+            # Capture the requested number of seconds from an accessible HLS/HTTP stream.
+            command = [
+                "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                "-user_agent", "Mozilla/5.0",
+                "-i", url,
+                "-t", str(seconds),
+                "-map", "0:v:0", "-map", "0:a?",
+                "-c:v", "copy", "-c:a", "aac", "-b:a", "128k",
+                "-avoid_negative_ts", "make_zero",
+                "-movflags", "+faststart",
+                output_path,
+            ]
+            process = await asyncio.create_subprocess_exec(
+                *command,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.PIPE,
+            )
 
-            worker = asyncio.create_task(asyncio.to_thread(do_download))
-            while not worker.done():
+            started_at = time.monotonic()
+            while process.returncode is None:
                 if task_cancelled(user_id) or task_event.is_set():
-                    raise_if_task_cancelled(user_id)
-                await asyncio.sleep(0.4)
-            info, downloaded_path = await worker
-            raise_if_task_cancelled(user_id)
-            if not downloaded_path or not os.path.isfile(downloaded_path):
-                raise RuntimeError("The recorder finished but no output video was created.")
+                    process.terminate()
+                    try:
+                        await asyncio.wait_for(process.wait(), timeout=5)
+                    except asyncio.TimeoutError:
+                        process.kill()
+                        await process.wait()
+                    raise RuntimeError("Recording cancelled by user")
+                if time.monotonic() - started_at > seconds + 120:
+                    process.kill()
+                    await process.wait()
+                    raise RuntimeError("Recording timed out while waiting for stream data")
+                try:
+                    await asyncio.wait_for(process.wait(), timeout=0.5)
+                except asyncio.TimeoutError:
+                    pass
 
-            size = os.path.getsize(downloaded_path)
-            duration, width, height = get_video_info(downloaded_path)
+            stderr = await process.stderr.read() if process.stderr else b""
+            if process.returncode != 0:
+                detail = stderr.decode("utf-8", "ignore").strip()[-900:]
+                raise RuntimeError(detail or f"FFmpeg exited with code {process.returncode}")
+            raise_if_task_cancelled(user_id)
+
+            if not os.path.isfile(output_path) or os.path.getsize(output_path) < 1024:
+                raise RuntimeError("No video was recorded. The stream may be offline, inaccessible, or unsupported.")
+
+            size = os.path.getsize(output_path)
+            duration, width, height = get_video_info(output_path)
             if duration <= 0:
-                duration = min(seconds, int(info.get("duration") or seconds))
+                duration = seconds
             thumb_path = user_thumbnails.get(user_id)
             if not thumb_path or not os.path.isfile(thumb_path):
-                thumb_path = generate_thumbnail(downloaded_path, user_id)
+                thumb_path = generate_thumbnail(output_path, user_id)
             valid_thumb = thumb_path if thumb_path and os.path.isfile(thumb_path) else None
 
-            filename = f"{title}.mp4" if downloaded_path.lower().endswith(".mp4") else f"{title}{os.path.splitext(downloaded_path)[1]}"
             caption = (
                 "✅ **Recording uploaded!**\n"
                 f"🎬 {title}\n"
-                f"⏱ Duration: `{duration:02d}s`\n"
-                f"📦 Size: `{human_bytes(size)}`\n\n"
-                f"📁 `{filename}`{footer()}"
+                f"⏱ Duration: `{_format_duration(duration)}`\n"
+                f"📦 Size: `{human_bytes(size)}`"
+                f"{footer()}"
             )
             await status.edit_text(
-                f"📤 **Uploading recording...**\n🎬 {title}\n📦 Size: `{human_bytes(size)}`",
-                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("✖️ Cancel Upload", callback_data=f"cancel_dl_{user_id}")]])
+                f"📤 **Uploading recorded video to Telegram...**\n"
+                f"🎬 {title}\n📦 Size: `{human_bytes(size)}`",
+                reply_markup=InlineKeyboardMarkup([[
+                    InlineKeyboardButton("✖️ Cancel Upload", callback_data=f"cancel_dl_{user_id}")
+                ]])
             )
             raise_if_task_cancelled(user_id)
+
             async def upload_progress(current, total):
-                # The existing bot cancellation button is honored during upload too.
                 raise_if_task_cancelled(user_id)
                 if task_event.is_set():
-                    raise RuntimeError("Task cancelled by user.")
+                    raise RuntimeError("Upload cancelled by user")
 
             await client.send_video(
                 chat_id=message.chat.id,
-                video=downloaded_path,
+                video=output_path,
                 caption=caption,
                 duration=max(1, duration),
                 width=width or 0,
@@ -218,34 +229,33 @@ def register_recording_handlers(app, bot_globals):
                 progress=upload_progress,
             )
             await status.delete()
+
         except Exception as exc:
             cancelled = task_cancelled(user_id) or "cancel" in str(exc).lower()
-            text = "🛑 Recording cancelled." if cancelled else f"❌ Recording failed:\n`{str(exc)[:700]}`"
+            error_text = "🛑 Recording cancelled." if cancelled else (
+                f"❌ **Recording failed**\n\n`{str(exc)[:900]}`"
+            )
             try:
-                await status.edit_text(text, reply_markup=None)
+                await status.edit_text(error_text, reply_markup=None)
             except Exception:
                 pass
             log.exception("/record failed for user %s", user_id)
         finally:
-            if worker and not worker.done():
-                # yt-dlp progress hook observes the shared cancellation event.
+            if process and process.returncode is None:
                 try:
-                    await asyncio.wait_for(worker, timeout=5)
+                    process.terminate()
+                    await asyncio.wait_for(process.wait(), timeout=5)
                 except Exception:
-                    pass
-            for path in (downloaded_path,):
-                if path and os.path.isfile(path):
                     try:
-                        os.remove(path)
-                    except OSError:
+                        process.kill()
+                        await process.wait()
+                    except Exception:
                         pass
-            # Remove partial files created by this recording only.
-            for path in glob.glob(os.path.splitext(output_template)[0] + ".*"):
-                if os.path.isfile(path):
-                    try:
-                        os.remove(path)
-                    except OSError:
-                        pass
+            if os.path.isfile(output_path):
+                try:
+                    os.remove(output_path)
+                except OSError:
+                    log.warning("Could not remove recording temp file: %s", output_path)
             finish_task(user_id)
 
     log.info("Recording handlers registered successfully")

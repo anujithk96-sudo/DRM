@@ -2179,7 +2179,7 @@ async def process_cloud_link(client, message, user_id, user_name, service, url, 
         finish_task(user_id)
 
 
-@app.on_message(filters.regex(r'https?://[^\s]+|magnet:\?xt=urn:btih:[a-zA-Z0-9]+') & (filters.group | filters.private) & ~filters.command("ytdl"))
+@app.on_message(filters.regex(r'https?://[^\s]+|magnet:\?xt=urn:btih:[a-zA-Z0-9]+') & (filters.group | filters.private) & ~filters.command(["ytdl", "record"]))
 async def auto_media_link(client: Client, message: Message):
     user_id = message.from_user.id
 
