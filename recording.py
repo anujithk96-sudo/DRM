@@ -68,7 +68,7 @@ def register_recording_handlers(app, bot_globals):
     human_bytes = bot_globals["human_bytes"]
     footer = bot_globals["get_branding_footer"]
 
-    @app.on_message(filters.command("record") & (filters.private | filters.group))
+    @app.on_message(filters.command("record") & (filters.private | filters.group), group=1)
     async def record_command(client, message):
         user = message.from_user
         if not user:
