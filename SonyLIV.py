@@ -7,6 +7,7 @@ import signal
 import subprocess
 import time
 import urllib.request
+import uuid
 from urllib.parse import urlparse
 
 import yt_dlp
@@ -21,6 +22,7 @@ SONYLIV_CANCEL_REQUESTS = set()
 SONYLIV_ACTIVE_TASKS = set()
 SONYLIV_ACTIVE_PROCS = {}
 SONYLIV_QUALITIES = [280, 360, 480, 540, 720, 1080]
+EPISODES_PER_PAGE = 10
 ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*m")
 
 COMMON_LANG_NAMES = {
@@ -166,6 +168,84 @@ def is_sonyliv_url(url: str) -> bool:
 def get_source_tag(url: str) -> str:
     """Return SONYLIV tag for SonyLIV URLs."""
     return "SONYLIV"
+
+
+def _extract_episode_list(raw_info: dict, fallback_url: str) -> list[dict]:
+    """Extract a clean list of episode items if raw_info contains entries."""
+    if not isinstance(raw_info, dict):
+        return []
+    entries = raw_info.get("entries")
+    if not isinstance(entries, list) or not entries:
+        return []
+
+    series_title = (
+        raw_info.get("series")
+        or raw_info.get("series_title")
+        or raw_info.get("show")
+        or raw_info.get("show_name")
+        or raw_info.get("title")
+        or "SonyLIV Series"
+    )
+    items = []
+    for idx, ent in enumerate(entries, start=1):
+        if not isinstance(ent, dict):
+            continue
+        ep_url = ent.get("webpage_url") or ent.get("url") or fallback_url
+        if not str(ep_url).startswith(("http://", "https://")):
+            ep_url = fallback_url
+        ep_num = ent.get("episode_number") or ent.get("episode_num")
+        try:
+            ep_num_int = int(ep_num) if ep_num is not None else idx
+        except (TypeError, ValueError):
+            ep_num_int = idx
+        season_num = ent.get("season_number") or ent.get("season") or raw_info.get("season_number") or 1
+        try:
+            season_num_int = max(1, int(season_num or 1))
+        except (TypeError, ValueError):
+            season_num_int = 1
+
+        raw_ep_title = str(ent.get("title") or f"Episode {ep_num_int}").strip()
+        if re.search(r"(?i)\bS\d{1,2}\s*E\d{1,3}\b", raw_ep_title):
+            display_label = f"{ep_num_int}. {raw_ep_title}"
+            norm_title = raw_ep_title
+        else:
+            display_label = f"{ep_num_int}. {series_title} S{season_num_int:02d}E{ep_num_int:02d}"
+            norm_title = f"{series_title} S{season_num_int:02d}E{ep_num_int:02d} {raw_ep_title}".strip()
+
+        merged_meta = dict(ent)
+        for k in ("series", "series_title", "show", "show_name", "thumbnail"):
+            if not merged_meta.get(k) and raw_info.get(k):
+                merged_meta[k] = raw_info[k]
+        merged_meta.setdefault("season_number", season_num_int)
+        merged_meta.setdefault("episode_number", ep_num_int)
+
+        items.append({
+            "id": uuid.uuid4().hex[:8],
+            "index": idx,
+            "url": ep_url,
+            "label": display_label[:64],
+            "title": norm_title,
+            "info": merged_meta,
+        })
+    return items
+
+
+def _resolve_target_info(info: dict) -> dict:
+    """If yt-dlp returns a playlist/collection/series container, pick the first playable entry."""
+    if not isinstance(info, dict):
+        return {}
+    entries = info.get("entries")
+    if isinstance(entries, list):
+        for ent in entries:
+            if isinstance(ent, dict) and (ent.get("formats") or ent.get("url") or ent.get("webpage_url") or ent.get("title")):
+                merged = dict(ent)
+                for k in ("series", "series_title", "show", "show_name", "thumbnail"):
+                    if not merged.get(k) and info.get(k):
+                        merged[k] = info[k]
+                if not merged.get("title") and info.get("title"):
+                    merged["title"] = info["title"]
+                return merged
+    return info
 
 
 def _normalize_lang_code(raw_lang) -> str:
@@ -694,6 +774,50 @@ def _prepare_video_thumbnail(
     return None
 
 
+def _build_episode_list_keyboard(episodes: list, selected_ids: set, page: int = 0) -> InlineKeyboardMarkup:
+    """Build interactive episode checklist with pagination and page download button."""
+    total_pages = max(1, (len(episodes) + EPISODES_PER_PAGE - 1) // EPISODES_PER_PAGE)
+    page = max(0, min(page, total_pages - 1))
+    start = page * EPISODES_PER_PAGE
+    end = start + EPISODES_PER_PAGE
+    page_items = episodes[start:end]
+
+    rows = []
+    for ep in page_items:
+        ep_id = ep["id"]
+        checked = ep_id in selected_ids
+        mark = "☑️" if checked else "⬜"
+        rows.append([
+            InlineKeyboardButton(f"{mark} {ep['label']}", callback_data=f"sl_eptog|{ep_id}|{page}")
+        ])
+
+    rows.append([
+        InlineKeyboardButton(
+            f"⬇️ Download Selected ({len(selected_ids)})",
+            callback_data=f"sl_epdl|{page}",
+        )
+    ])
+
+    nav_row = []
+    if page > 0:
+        nav_row.append(InlineKeyboardButton("«", callback_data=f"sl_eppg|{page - 1}"))
+    nav_row.append(InlineKeyboardButton(f"Page {page + 1}/{total_pages}", callback_data="sl_epnoop"))
+    if page < total_pages - 1:
+        nav_row.append(InlineKeyboardButton("»", callback_data=f"sl_eppg|{page + 1}"))
+    rows.append(nav_row)
+
+    return InlineKeyboardMarkup(rows)
+
+
+def _build_episode_list_text(title: str, total_episodes: int, selected_count: int) -> str:
+    return (
+        f"🎬 <b>{html.escape(title)}</b>\n"
+        f"📺 <b>Total Episodes Found:</b> {total_episodes}\n"
+        f"☑️ <b>Selected:</b> {selected_count}\n\n"
+        f"👇 <b>Tick episodes to download:</b>"
+    )
+
+
 def _build_quality_keyboard():
     rows = []
     for i in range(0, len(SONYLIV_QUALITIES), 2):
@@ -783,23 +907,61 @@ def register_sonyliv_handlers(
                 "quiet": True,
                 "no_warnings": True,
                 "skip_download": True,
-                "noplaylist": True,
                 "nocheckcertificate": True,
             }
 
             def extract():
                 with yt_dlp.YoutubeDL(opts) as ydl:
-                    return ydl.extract_info(url, download=False)
+                    raw_info = ydl.extract_info(url, download=False)
+                    episodes = _extract_episode_list(raw_info, url)
+                    first_info = _resolve_target_info(raw_info)
+                    return episodes, first_info, raw_info
 
-            info = await asyncio.to_thread(extract)
+            episodes, info, raw_info = await asyncio.to_thread(extract)
+            available_langs, lang_tags = extract_available_languages(raw_info or info)
+
+            if len(episodes) > 1:
+                series_title = str(
+                    (raw_info or {}).get("series")
+                    or (raw_info or {}).get("title")
+                    or info.get("title")
+                    or "SonyLIV Web Series"
+                ).strip()
+                SONYLIV_USER_URLS[user_id] = {
+                    "url": url,
+                    "title": series_title,
+                    "info": info,
+                    "episodes": episodes,
+                    "selected_episodes": set(),
+                    "download_queue": [],
+                    "available_langs": available_langs,
+                    "lang_tags": lang_tags,
+                    "selected_quality": None,
+                    "selected_langs": {available_langs[0]} if available_langs else set(),
+                }
+                await status_msg.edit_text(
+                    _build_episode_list_text(series_title, len(episodes), 0),
+                    reply_markup=_build_episode_list_keyboard(episodes, set(), page=0),
+                    parse_mode=ParseMode.HTML,
+                )
+                return
+
+            target_info = episodes[0]["info"] if len(episodes) == 1 else info
+            target_url = (episodes[0]["url"] if len(episodes) == 1 else None) or target_info.get("webpage_url") or target_info.get("url") or url
+            if not str(target_url).startswith(("http://", "https://")):
+                target_url = url
             norm_title = normalize_media_title(
-                info.get("title") or "SonyLIV Video", url=url, metadata=info
+                target_info.get("title") or (raw_info or {}).get("title") or "SonyLIV Video",
+                url=url,
+                metadata=target_info,
             )
-            available_langs, lang_tags = extract_available_languages(info)
             SONYLIV_USER_URLS[user_id] = {
-                "url": url,
+                "url": target_url,
                 "title": norm_title,
-                "info": info,
+                "info": target_info,
+                "episodes": [],
+                "selected_episodes": set(),
+                "download_queue": [],
                 "available_langs": available_langs,
                 "lang_tags": lang_tags,
                 "selected_quality": None,
@@ -815,6 +977,94 @@ def register_sonyliv_handlers(
                 f"❌ Could not fetch SonyLIV info: <code>{html.escape(clean_ansi(exc)[:500])}</code>",
                 parse_mode=ParseMode.HTML,
             )
+
+    @app.on_callback_query(filters.regex(r"^sl_epnoop$"))
+    async def noop_sonyliv_episode_page(client, callback_query: CallbackQuery):
+        await callback_query.answer()
+
+    @app.on_callback_query(filters.regex(r"^sl_eppg\|"))
+    async def paginate_sonyliv_episodes(client, callback_query: CallbackQuery):
+        user_id = callback_query.from_user.id
+        page = int(callback_query.data.split("|")[1])
+        data = SONYLIV_USER_URLS.get(user_id)
+        if not data or not data.get("episodes"):
+            await callback_query.answer("❌ Link expired. Send the URL again.", show_alert=True)
+            return
+
+        episodes = data["episodes"]
+        selected = data.setdefault("selected_episodes", set())
+        await callback_query.message.edit_text(
+            _build_episode_list_text(data["title"], len(episodes), len(selected)),
+            reply_markup=_build_episode_list_keyboard(episodes, selected, page=page),
+            parse_mode=ParseMode.HTML,
+        )
+        await callback_query.answer()
+
+    @app.on_callback_query(filters.regex(r"^sl_eptog\|"))
+    async def toggle_sonyliv_episode(client, callback_query: CallbackQuery):
+        user_id = callback_query.from_user.id
+        parts = callback_query.data.split("|")
+        ep_id = parts[1]
+        page = int(parts[2]) if len(parts) > 2 else 0
+        data = SONYLIV_USER_URLS.get(user_id)
+        if not data or not data.get("episodes"):
+            await callback_query.answer("❌ Link expired. Send the URL again.", show_alert=True)
+            return
+
+        selected = data.setdefault("selected_episodes", set())
+        if ep_id in selected:
+            selected.remove(ep_id)
+        else:
+            selected.add(ep_id)
+
+        episodes = data["episodes"]
+        await callback_query.message.edit_text(
+            _build_episode_list_text(data["title"], len(episodes), len(selected)),
+            reply_markup=_build_episode_list_keyboard(episodes, selected, page=page),
+            parse_mode=ParseMode.HTML,
+        )
+        await callback_query.answer()
+
+    @app.on_callback_query(filters.regex(r"^sl_epdl\|"))
+    async def proceed_selected_sonyliv_episodes(client, callback_query: CallbackQuery):
+        user_id = callback_query.from_user.id
+        parts = callback_query.data.split("|")
+        page = int(parts[1]) if len(parts) > 1 else 0
+        data = SONYLIV_USER_URLS.get(user_id)
+        if not data or not data.get("episodes"):
+            await callback_query.answer("❌ Link expired. Send the URL again.", show_alert=True)
+            return
+
+        episodes = data["episodes"]
+        selected_ids = data.get("selected_episodes") or set()
+        if not selected_ids:
+            start = page * EPISODES_PER_PAGE
+            end = start + EPISODES_PER_PAGE
+            chosen_eps = episodes[start:end]
+        else:
+            chosen_eps = [ep for ep in episodes if ep["id"] in selected_ids]
+
+        if not chosen_eps:
+            await callback_query.answer("⚠️ No episodes found to download.", show_alert=True)
+            return
+
+        data["download_queue"] = chosen_eps
+        first_ep = chosen_eps[0]
+        data["url"] = first_ep["url"]
+        data["title"] = first_ep["title"]
+        data["info"] = first_ep["info"]
+
+        header = (
+            f"🎬 <b>{html.escape(first_ep['title'])}</b>\n"
+            f"📦 <b>Queued Episodes:</b> {len(chosen_eps)}\n\n"
+            f"👇 <b>Select quality:</b>"
+        )
+        await callback_query.message.edit_text(
+            header,
+            reply_markup=_build_quality_keyboard(),
+            parse_mode=ParseMode.HTML,
+        )
+        await callback_query.answer()
 
     @app.on_callback_query(filters.regex(r"^sl_q\|"))
     async def select_sonyliv_quality(client, callback_query: CallbackQuery):
@@ -904,14 +1154,14 @@ def register_sonyliv_handlers(
             if not chosen_langs:
                 chosen_langs = ["default"]
 
-        start_ts = time.time()
-        url = data["url"]
-        norm_title = data["title"]
-        info_meta = data.get("info") or {}
+        queue_items = data.get("download_queue") or [
+            {
+                "url": data["url"],
+                "title": data["title"],
+                "info": data.get("info") or {},
+            }
+        ]
         os.makedirs("downloads", exist_ok=True)
-        outtmpl_path = "downloads/%(title)s.%(ext)s"
-        file_path = None
-        thumb_path = None
         cancel_markup = _build_cancel_keyboard(user_id)
 
         try:
@@ -935,7 +1185,6 @@ def register_sonyliv_handlers(
             parse_mode=ParseMode.HTML,
         )
 
-        last_edit_ts = [0.0]
         cancel_watcher = None
 
         async def _safe_edit(text_val: str, reply_markup=cancel_markup):
@@ -956,170 +1205,196 @@ def register_sonyliv_handlers(
 
         cancel_watcher = asyncio.create_task(_watch_cancel_flag())
 
-        def _dl_progress_hook(d: dict):
-            _check_cancelled(user_id)
-            status = d.get("status")
-            now = time.time()
-            if status == "downloading":
-                if now - last_edit_ts[0] < 2.0:
-                    return
-                last_edit_ts[0] = now
-                downloaded = d.get("downloaded_bytes") or 0
-                total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
-                speed = d.get("speed") or 0.0
-                eta = d.get("eta")
-                pct = (downloaded / total * 100.0) if total > 0 else 0.0
-                bar = build_progress_bar(pct)
-                eta_str = format_duration(int(eta)) if eta is not None else "N/A"
-                msg_text = (
-                    f"⬇️ <b>Downloading ({html.escape(quality_label)})...</b>\n"
-                    f"<code>[{bar}] {pct:.1f}%</code>\n"
-                    f"📦 <b>Size:</b> {format_size(downloaded)} / {format_size(total) if total else 'Unknown'}\n"
-                    f"🚀 <b>Bitrate / Speed:</b> {html.escape(format_bitrate(speed))}\n"
-                    f"⏳ <b>ETA:</b> {eta_str}"
-                )
-                try:
-                    asyncio.run_coroutine_threadsafe(_safe_edit(msg_text), asyncio.get_running_loop())
-                except RuntimeError:
-                    pass
-            elif status == "finished":
-                _check_cancelled(user_id)
-                msg_text = (
-                    f"⚙️ <b>Processing downloaded file ({html.escape(quality_label)})...</b>\n"
-                    f"<code>[████████████] 100.0%</code>"
-                )
-                try:
-                    asyncio.run_coroutine_threadsafe(_safe_edit(msg_text), asyncio.get_running_loop())
-                except RuntimeError:
-                    pass
-
-        up_state = {"last_ts": 0.0, "last_bytes": 0}
-
-        async def _upload_progress(current: int, total: int):
-            _check_cancelled(user_id)
-            now = time.time()
-            if now - up_state["last_ts"] < 2.0 and current < total:
-                return
-            dt = max(0.001, now - up_state["last_ts"]) if up_state["last_ts"] else max(0.001, now - start_ts)
-            delta_bytes = max(0, current - up_state["last_bytes"]) if up_state["last_ts"] else current
-            speed = delta_bytes / dt
-            up_state["last_ts"] = now
-            up_state["last_bytes"] = current
-            pct = (current / total * 100.0) if total > 0 else 0.0
-            bar = build_progress_bar(pct)
-            msg_text = (
-                f"⬆️ <b>Uploading to Telegram ({html.escape(quality_label)})...</b>\n"
-                f"<code>[{bar}] {pct:.1f}%</code>\n"
-                f"📦 <b>Uploaded:</b> {format_size(current)} / {format_size(total) if total else 'Unknown'}\n"
-                f"📡 <b>Upload Bitrate / Speed:</b> {html.escape(format_bitrate(speed))}"
-            )
-            await _safe_edit(msg_text)
-
         try:
-            _check_cancelled(user_id)
-            is_audio = str(quality).lower() in ("mp3", "audio")
-            opts = {
-                "format": build_sonyliv_format_string(quality, chosen_langs, all_audio=download_all_audio),
-                "outtmpl": outtmpl_path,
-                "noplaylist": True,
-                "nocheckcertificate": True,
-                "progress_hooks": [_dl_progress_hook],
-            }
-            if is_audio:
-                opts["postprocessors"] = [
-                    {
-                        "key": "FFmpegExtractAudio",
-                        "preferredcodec": "mp3",
-                        "preferredquality": "192",
-                    }
-                ]
-
-            def run_dl():
+            for item_idx, item in enumerate(queue_items, start=1):
                 _check_cancelled(user_id)
-                with yt_dlp.YoutubeDL(opts) as ydl:
-                    inf = ydl.extract_info(url, download=True)
+                start_ts = time.time()
+                url = item["url"]
+                norm_title = item["title"]
+                info_meta = item.get("info") or {}
+                outtmpl_path = f"downloads/{user_id}_{item_idx}_%(title)s.%(ext)s"
+                file_path = None
+                thumb_path = None
+                last_edit_ts = [0.0]
+                batch_prefix = f"[{item_idx}/{len(queue_items)}] " if len(queue_items) > 1 else ""
+
+                def _dl_progress_hook(d: dict):
                     _check_cancelled(user_id)
-                    return _resolve_downloaded_file(ydl, inf, outtmpl_path), inf
+                    status = d.get("status")
+                    now = time.time()
+                    if status == "downloading":
+                        if now - last_edit_ts[0] < 2.0:
+                            return
+                        last_edit_ts[0] = now
+                        downloaded = d.get("downloaded_bytes") or 0
+                        total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
+                        speed = d.get("speed") or 0.0
+                        eta = d.get("eta")
+                        pct = (downloaded / total * 100.0) if total > 0 else 0.0
+                        bar = build_progress_bar(pct)
+                        eta_str = format_duration(int(eta)) if eta is not None else "N/A"
+                        msg_text = (
+                            f"⬇️ <b>{html.escape(batch_prefix)}Downloading ({html.escape(quality_label)})...</b>\n"
+                            f"<code>[{bar}] {pct:.1f}%</code>\n"
+                            f"📦 <b>Size:</b> {format_size(downloaded)} / {format_size(total) if total else 'Unknown'}\n"
+                            f"🚀 <b>Bitrate / Speed:</b> {html.escape(format_bitrate(speed))}\n"
+                            f"⏳ <b>ETA:</b> {eta_str}"
+                        )
+                        try:
+                            asyncio.run_coroutine_threadsafe(_safe_edit(msg_text), asyncio.get_running_loop())
+                        except RuntimeError:
+                            pass
+                    elif status == "finished":
+                        _check_cancelled(user_id)
+                        msg_text = (
+                            f"⚙️ <b>{html.escape(batch_prefix)}Processing downloaded file ({html.escape(quality_label)})...</b>\n"
+                            f"<code>[████████████] 100.0%</code>"
+                        )
+                        try:
+                            asyncio.run_coroutine_threadsafe(_safe_edit(msg_text), asyncio.get_running_loop())
+                        except RuntimeError:
+                            pass
 
-            downloaded_file, dl_info = await asyncio.to_thread(run_dl)
-            _check_cancelled(user_id)
+                up_state = {"last_ts": 0.0, "last_bytes": 0}
 
-            if not downloaded_file or not os.path.exists(downloaded_file):
-                raise RuntimeError("Downloaded file not found.")
+                async def _upload_progress(current: int, total: int):
+                    _check_cancelled(user_id)
+                    now = time.time()
+                    if now - up_state["last_ts"] < 2.0 and current < total:
+                        return
+                    dt = max(0.001, now - up_state["last_ts"]) if up_state["last_ts"] else max(0.001, now - start_ts)
+                    delta_bytes = max(0, current - up_state["last_bytes"]) if up_state["last_ts"] else current
+                    speed = delta_bytes / dt
+                    up_state["last_ts"] = now
+                    up_state["last_bytes"] = current
+                    pct = (current / total * 100.0) if total > 0 else 0.0
+                    bar = build_progress_bar(pct)
+                    msg_text = (
+                        f"⬆️ <b>{html.escape(batch_prefix)}Uploading to Telegram ({html.escape(quality_label)})...</b>\n"
+                        f"<code>[{bar}] {pct:.1f}%</code>\n"
+                        f"📦 <b>Uploaded:</b> {format_size(current)} / {format_size(total) if total else 'Unknown'}\n"
+                        f"📡 <b>Upload Bitrate / Speed:</b> {html.escape(format_bitrate(speed))}"
+                    )
+                    await _safe_edit(msg_text)
 
-            ext = os.path.splitext(downloaded_file)[1].lstrip(".") or ("mp3" if is_audio else "mp4")
-            final_title = normalize_media_title(
-                (dl_info or {}).get("title") or norm_title,
-                url=url,
-                metadata=dl_info or info_meta,
-            )
-            styled_name = generate_stylish_filename(
-                final_title, quality, extension=ext, url=url, languages=chosen_langs
-            )
-            final_path = os.path.join("downloads", styled_name)
-            if os.path.abspath(downloaded_file) != os.path.abspath(final_path):
-                if os.path.exists(final_path):
-                    os.remove(final_path)
-                os.rename(downloaded_file, final_path)
-            file_path = final_path
-
-            _check_cancelled(user_id)
-            size_bytes = os.path.getsize(file_path)
-            elapsed = time.time() - start_ts
-            caption = build_full_caption(
-                final_title,
-                quality_label,
-                size_bytes,
-                elapsed,
-                url,
-                languages=chosen_langs,
-                lang_tags=lang_tags,
-            )
-
-            _check_cancelled(user_id)
-            if is_audio:
-                sent_msg = await client.send_audio(
-                    chat_id=callback_query.message.chat.id,
-                    audio=file_path,
-                    file_name=styled_name,
-                    caption=caption,
-                    progress=_upload_progress,
-                )
-            else:
-                merged_meta = dict(info_meta)
-                merged_meta.update(dl_info or {})
-                video_duration, video_width, video_height = await asyncio.to_thread(
-                    _get_video_duration_and_dims, file_path, merged_meta, user_id
-                )
-                _check_cancelled(user_id)
-                thumb_path = await asyncio.to_thread(
-                    _prepare_video_thumbnail, file_path, merged_meta, video_duration, "downloads", user_id
-                )
-                _check_cancelled(user_id)
-                send_kwargs = {
-                    "chat_id": callback_query.message.chat.id,
-                    "video": file_path,
-                    "file_name": styled_name,
-                    "caption": caption,
-                    "progress": _upload_progress,
-                }
-                if video_duration > 0:
-                    send_kwargs["duration"] = video_duration
-                if video_width > 0:
-                    send_kwargs["width"] = video_width
-                if video_height > 0:
-                    send_kwargs["height"] = video_height
-                if thumb_path and os.path.exists(thumb_path):
-                    send_kwargs["thumb"] = thumb_path
-
-                sent_msg = await client.send_video(**send_kwargs)
-
-            _check_cancelled(user_id)
-            if sent_msg and database_channel_id:
                 try:
-                    await sent_msg.copy(chat_id=database_channel_id)
-                except Exception:
-                    logger.exception("SonyLIV: failed to copy to database channel")
+                    _check_cancelled(user_id)
+                    is_audio = str(quality).lower() in ("mp3", "audio")
+                    opts = {
+                        "format": build_sonyliv_format_string(quality, chosen_langs, all_audio=download_all_audio),
+                        "outtmpl": outtmpl_path,
+                        "noplaylist": True,
+                        "nocheckcertificate": True,
+                        "progress_hooks": [_dl_progress_hook],
+                    }
+                    if is_audio:
+                        opts["postprocessors"] = [
+                            {
+                                "key": "FFmpegExtractAudio",
+                                "preferredcodec": "mp3",
+                                "preferredquality": "192",
+                            }
+                        ]
+
+                    def run_dl():
+                        _check_cancelled(user_id)
+                        with yt_dlp.YoutubeDL(opts) as ydl:
+                            inf = ydl.extract_info(url, download=True)
+                            _check_cancelled(user_id)
+                            resolved_inf = _resolve_target_info(inf)
+                            return _resolve_downloaded_file(ydl, resolved_inf, outtmpl_path), resolved_inf
+
+                    downloaded_file, dl_info = await asyncio.to_thread(run_dl)
+                    _check_cancelled(user_id)
+
+                    if not downloaded_file or not os.path.exists(downloaded_file):
+                        raise RuntimeError("Downloaded file not found.")
+
+                    ext = os.path.splitext(downloaded_file)[1].lstrip(".") or ("mp3" if is_audio else "mp4")
+                    final_title = normalize_media_title(
+                        (dl_info or {}).get("title") or norm_title,
+                        url=url,
+                        metadata=dl_info or info_meta,
+                    )
+                    styled_name = generate_stylish_filename(
+                        final_title, quality, extension=ext, url=url, languages=chosen_langs
+                    )
+                    final_path = os.path.join("downloads", styled_name)
+                    if os.path.abspath(downloaded_file) != os.path.abspath(final_path):
+                        if os.path.exists(final_path):
+                            os.remove(final_path)
+                        os.rename(downloaded_file, final_path)
+                    file_path = final_path
+
+                    _check_cancelled(user_id)
+                    size_bytes = os.path.getsize(file_path)
+                    elapsed = time.time() - start_ts
+                    caption = build_full_caption(
+                        final_title,
+                        quality_label,
+                        size_bytes,
+                        elapsed,
+                        url,
+                        languages=chosen_langs,
+                        lang_tags=lang_tags,
+                    )
+
+                    _check_cancelled(user_id)
+                    if is_audio:
+                        sent_msg = await client.send_audio(
+                            chat_id=callback_query.message.chat.id,
+                            audio=file_path,
+                            file_name=styled_name,
+                            caption=caption,
+                            progress=_upload_progress,
+                        )
+                    else:
+                        merged_meta = dict(info_meta)
+                        merged_meta.update(dl_info or {})
+                        video_duration, video_width, video_height = await asyncio.to_thread(
+                            _get_video_duration_and_dims, file_path, merged_meta, user_id
+                        )
+                        _check_cancelled(user_id)
+                        thumb_path = await asyncio.to_thread(
+                            _prepare_video_thumbnail, file_path, merged_meta, video_duration, "downloads", user_id
+                        )
+                        _check_cancelled(user_id)
+                        send_kwargs = {
+                            "chat_id": callback_query.message.chat.id,
+                            "video": file_path,
+                            "file_name": styled_name,
+                            "caption": caption,
+                            "progress": _upload_progress,
+                        }
+                        if video_duration > 0:
+                            send_kwargs["duration"] = video_duration
+                        if video_width > 0:
+                            send_kwargs["width"] = video_width
+                        if video_height > 0:
+                            send_kwargs["height"] = video_height
+                        if thumb_path and os.path.exists(thumb_path):
+                            send_kwargs["thumb"] = thumb_path
+
+                        sent_msg = await client.send_video(**send_kwargs)
+
+                    _check_cancelled(user_id)
+                    if sent_msg and database_channel_id:
+                        try:
+                            await sent_msg.copy(chat_id=database_channel_id)
+                        except Exception:
+                            logger.exception("SonyLIV: failed to copy to database channel")
+                finally:
+                    if thumb_path and os.path.exists(thumb_path):
+                        try:
+                            os.remove(thumb_path)
+                        except OSError:
+                            pass
+                    if file_path and os.path.exists(file_path):
+                        try:
+                            os.remove(file_path)
+                        except OSError:
+                            pass
+
             try:
                 await status_msg.delete()
             except Exception:
@@ -1149,13 +1424,3 @@ def register_sonyliv_handlers(
             _kill_user_procs(user_id)
             SONYLIV_ACTIVE_TASKS.discard(user_id)
             SONYLIV_CANCEL_REQUESTS.discard(user_id)
-            if thumb_path and os.path.exists(thumb_path):
-                try:
-                    os.remove(thumb_path)
-                except OSError:
-                    pass
-            if file_path and os.path.exists(file_path):
-                try:
-                    os.remove(file_path)
-                except OSError:
-                    pass
