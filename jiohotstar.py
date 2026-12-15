@@ -1111,25 +1111,82 @@ def register_jiohotstar_handlers(
             reply_markup=cancel_keyboard,
         )
 
-        lang_filters = "".join([f"[language!={l}]" for l in selected_langs])
-        preferred_audio = "/".join([f"bestaudio[language*={l}]" for l in selected_langs])
-        # Use a single audio selector with graceful fallbacks. The previous
-        # selector appended a second +bestaudio stream after the parenthesized
-        # audio choice, which can make yt-dlp reject the requested format.
-        format_str = (
-            f"bestvideo[height<={quality}]+({preferred_audio}/bestaudio[ext=m4a]/bestaudio)"
-            f"/best[height<={quality}]/best"
-        )
-        outtmpl_path = "downloads/%(title)s.%(ext)s"
+        # Select one distinct audio-only format for EVERY selected language.
+        # A single bestaudio selector can only return one stream, which was the
+        # reason multi-language selections previously produced one audio track.
+        source_formats = (info_meta or {}).get("formats", [])
+        selected_audio_formats = []
+        audio_format_language = {}
+        for lang in selected_langs:
+            candidates = [
+                f for f in source_formats
+                if str(f.get("language") or "").lower().find(str(lang).lower()) >= 0
+                and f.get("vcodec") == "none"
+                and f.get("acodec") not in (None, "none")
+                and f.get("format_id") is not None
+            ]
+            if candidates:
+                # Prefer the highest-bitrate audio-only stream for that language.
+                chosen = max(candidates, key=lambda f: (f.get("abr") or 0, f.get("filesize") or 0))
+                fmt_id = str(chosen["format_id"])
+                if fmt_id not in [x[0] for x in selected_audio_formats]:
+                    selected_audio_formats.append((fmt_id, lang))
+                    audio_format_language[fmt_id] = lang
 
+        if selected_audio_formats:
+            audio_selector = "+".join(fmt_id for fmt_id, _ in selected_audio_formats)
+            format_str = f"bestvideo[height<={quality}]+{audio_selector}/best[height<={quality}]/best"
+        else:
+            # Fallback for providers that do not expose separate audio-only formats.
+            audio_selector = "+".join(f"bestaudio[language*={lang}]" for lang in selected_langs)
+            format_str = f"bestvideo[height<={quality}]+({audio_selector})/best[height<={quality}]/best"
+
+        outtmpl_path = "downloads/%(title)s.%(ext)s"
+        audio_progress = {lang: 0.0 for lang in selected_langs}
+        video_progress = 0.0
+        progress_last_update = [0.0]
+
+        def multi_audio_progress_hook(d):
+            if user_id in CANCEL_REQUESTS:
+                raise Exception("Task cancelled by user.")
+            if d.get("status") not in ("downloading", "finished"):
+                return
+            fmt_id = str((d.get("info_dict") or {}).get("format_id") or "")
+            raw = 100.0 if d.get("status") == "finished" else d.get("downloaded_bytes", 0) * 100.0 / max(1, d.get("total_bytes") or d.get("total_bytes_estimate") or 1)
+            pct = max(0.0, min(100.0, float(raw)))
+            lang = audio_format_language.get(fmt_id)
+            if lang:
+                audio_progress[lang] = max(audio_progress.get(lang, 0.0), pct)
+            else:
+                nonlocal_video = pct
+                # Video progress is the largest non-audio stream's progress.
+                if not fmt_id or fmt_id not in audio_format_language:
+                    nonlocal_video = pct
+                    globals_video = nonlocal_video
+                    # Store via the enclosing mutable list to avoid cross-thread UI state issues.
+                    video_progress_box[0] = max(video_progress_box[0], globals_video)
+            now = time.time()
+            if d.get("status") == "finished" or now - progress_last_update[0] >= 2.0:
+                video_pct = video_progress_box[0]
+                lines = [f"📥 <b>Downloading {quality}p Video: {video_pct:.1f}%</b>"]
+                lines.extend(f"🔊 <b>{html.escape(lang.upper())}:</b> {audio_progress.get(lang, 0.0):.1f}%" for lang in selected_langs)
+                body = "\n".join(lines)
+                try:
+                    asyncio.run_coroutine_threadsafe(
+                        status_msg.edit_text(body, reply_markup=cancel_keyboard, parse_mode=ParseMode.HTML),
+                        client.loop,
+                    )
+                except Exception:
+                    pass
+                progress_last_update[0] = now
+
+        video_progress_box = [0.0]
         ydl_opts = {
             "format": format_str,
             "outtmpl": outtmpl_path,
             "noplaylist": True,
             "merge_output_format": "mkv",
-            "progress_hooks": [
-                get_progress_hook(client, status_msg, user_id, f"Downloading {quality}p Video")
-            ],
+            "progress_hooks": [multi_audio_progress_hook],
         }
 
         cookie_file_path = os.getenv("JIOHOTSTAR_COOKIES")
