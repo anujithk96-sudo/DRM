@@ -150,6 +150,64 @@ def parse_season_episode_from_text(text: str) -> tuple:
     return season_num, episode_num
 
 
+def resolve_hotstar_title_metadata(info=None, url="", web_title=None,
+                                   season_num=None, episode_num=None):
+    """Resolve series/movie/episode naming from yt-dlp metadata and URL hints."""
+    info = info or {}
+    url_parts = extract_show_and_episode_from_url(url)
+
+    # Keep explicitly supplied values first; otherwise use yt-dlp metadata.
+    s_num = season_num
+    if s_num is None:
+        s_num = info.get("season_number") or info.get("season")
+
+    e_num = episode_num
+    if e_num is None:
+        e_num = info.get("episode_number") or info.get("episode_id")
+
+    # Some extractors expose SxxEyy only inside the title string.
+    title_text = " ".join(str(info.get(k) or "") for k in ("title", "episode", "display_id"))
+    parsed_s, parsed_e = parse_season_episode_from_text(title_text)
+    if s_num is None:
+        s_num = parsed_s
+    if e_num is None:
+        e_num = parsed_e
+
+    series = (info.get("series") or info.get("show") or info.get("series_title")
+              or url_parts.get("show_name") or "")
+    episode_title = (info.get("episode") or info.get("episode_title")
+                     or url_parts.get("episode_name") or "")
+    main_title = (info.get("title") or web_title or episode_title or series
+                  or "OTT_Video")
+
+    # For a series, use the series name + SxxEyy + episode title (when available).
+    if series:
+        return {
+            "kind": "series",
+            "series": str(series).replace(".", " ").strip(),
+            "episode_title": str(episode_title).replace(".", " ").strip(),
+            "title": str(series).replace(".", " ").strip(),
+            "season_num": s_num,
+            "episode_num": e_num,
+        }
+
+    # Movie titles may carry a release year in yt-dlp metadata.
+    year = info.get("release_year")
+    if not year:
+        release_date = info.get("release_date") or info.get("upload_date")
+        if release_date and re.match(r"^\d{4}", str(release_date)):
+            year = str(release_date)[:4]
+    return {
+        "kind": "movie",
+        "series": "",
+        "episode_title": "",
+        "title": str(main_title).strip(),
+        "year": str(year) if year else "",
+        "season_num": s_num,
+        "episode_num": e_num,
+    }
+
+
 def fetch_title_from_webpage(url: str):
     try:
         headers = {
@@ -206,11 +264,13 @@ def build_hotstar_output_name(
     directory = os.path.dirname(original_filename) or "downloads"
     extension = os.path.splitext(original_filename)[1] or ".mp4"
     info = info or {}
-
-    url_parts = extract_show_and_episode_from_url(url)
-    s_num = season_num if season_num is not None else info.get("season_number")
-    e_num = episode_num if episode_num is not None else info.get("episode_number")
-    se_tag = _format_season_episode_tag(s_num, e_num)
+    resolved = resolve_hotstar_title_metadata(
+        info=info, url=url, web_title=web_title,
+        season_num=season_num, episode_num=episode_num,
+    )
+    se_tag = _format_season_episode_tag(
+        resolved.get("season_num"), resolved.get("episode_num")
+    )
 
     if custom_name:
         base = os.path.basename(custom_name.strip())
@@ -219,40 +279,29 @@ def build_hotstar_output_name(
         base = sanitize_filename(base).replace(" ", ".")
         if se_tag and se_tag.lower() not in base.lower():
             base = f"{base}.{se_tag}"
+    elif resolved.get("kind") == "series":
+        chunks = [sanitize_filename(resolved.get("series") or "OTT_Series").replace(" ", ".")]
+        if se_tag:
+            chunks.append(se_tag)
+        episode_title = resolved.get("episode_title") or ""
+        if episode_title:
+            clean_episode = sanitize_filename(episode_title).replace(" ", ".")
+            if clean_episode.lower() not in chunks[0].lower():
+                chunks.append(clean_episode)
+        base = ".".join(chunks)
     else:
-        show_dotted = url_parts["show_name"]
-        ep_dotted = url_parts["episode_name"]
-
-        if show_dotted:
-            chunks = [show_dotted]
-            if se_tag:
-                chunks.append(se_tag)
-            if ep_dotted and ep_dotted.lower() != show_dotted.lower():
-                chunks.append(ep_dotted)
-            base = sanitize_filename(".".join(chunks)).replace(" ", ".")
-        else:
-            raw_title = (
-                info.get("series")
-                or info.get("show")
-                or info.get("title")
-                or web_title
-                or os.path.splitext(os.path.basename(original_filename))[0]
-                or "OTT_Video"
-            )
-            base = sanitize_filename(raw_title).replace(" ", ".")
-            if se_tag and se_tag.lower() not in base.lower():
-                base = f"{base}.{se_tag}"
+        movie_title = sanitize_filename(resolved.get("title") or "OTT_Video").replace(" ", ".")
+        year = resolved.get("year")
+        base = f"{movie_title}.({year})" if year and year not in movie_title else movie_title
 
     if not base:
         base = "OTT_Video"
 
     q_str = str(quality).rstrip("p")
     suffix = f".{q_str}p.HS.WEB-DL.{audio_tag}"
-    if base.lower().endswith(suffix.lower()):
-        final_base = base
-    else:
-        final_base = base + suffix
-    final_base = re.sub(r"\.{2,}", ".", final_base).strip(".")
+    if not base.lower().endswith(suffix.lower()):
+        base += suffix
+    final_base = re.sub(r"\.{2,}", ".", base).strip(".")
     return os.path.join(directory, final_base + extension)
 
 
@@ -693,15 +742,13 @@ def register_jiohotstar_handlers(
 
                 info = await asyncio.to_thread(extract_info_fast)
                 web_title = await asyncio.to_thread(fetch_title_from_webpage, url)
-                url_parts = extract_show_and_episode_from_url(url)
-                title = (
-                    info.get("series")
-                    or info.get("show")
-                    or (url_parts["show_name"].replace(".", " ") if url_parts["show_name"] else None)
-                    or info.get("title")
-                    or web_title
-                    or "OTT Video"
+                title_meta = resolve_hotstar_title_metadata(
+                    info=info, url=url, web_title=web_title,
+                    season_num=season_num, episode_num=episode_num,
                 )
+                season_num = title_meta.get("season_num")
+                episode_num = title_meta.get("episode_num")
+                title = title_meta.get("series") or title_meta.get("title") or "OTT Video"
                 thumbnail_url = info.get("thumbnail")
                 if not thumbnail_url and "thumbnails" in info:
                     thumbnails = info.get("thumbnails", [])
