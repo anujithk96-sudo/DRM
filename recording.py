@@ -357,7 +357,7 @@ def _channel_list_keyboard(token: str, rows, page: int) -> InlineKeyboardMarkup:
         channel_id = row["id"]
         name = row["name"]
         group = row["group_title"]
-        label = f"{channel_id} — {name}"
+        label = f"🆔 {channel_id} — {name}"
         if group:
             label += f" [{group}]"
         keyboard.append(
@@ -372,7 +372,8 @@ def _channel_list_keyboard(token: str, rows, page: int) -> InlineKeyboardMarkup:
     nav.append(InlineKeyboardButton(f"{page + 1}/{total_pages}", callback_data="cl|noop"))
     if page + 1 < total_pages:
         nav.append(InlineKeyboardButton("NEXT ❯", callback_data=f"cl|p|{token}|{page + 1}"))
-    keyboard.append(nav)
+    if nav:
+        keyboard.append(nav)
     return InlineKeyboardMarkup(keyboard)
 
 
@@ -417,23 +418,36 @@ def _cleanup_task_files(state: dict, user_thumbnails: dict):
 
 
 async def _force_cancel_state(state: dict, user_thumbnails: dict):
+    """Stop the recorder and uploader before removing temporary files."""
     state["cancelled"] = True
-    if state.get("event"):
+
+    cancel_event = state.get("event")
+    if cancel_event:
         try:
-            state["event"].set()
+            cancel_event.set()
         except Exception:
-            pass
+            log.exception("Could not signal recording cancellation")
+
+    # Stop ffmpeg first so it cannot keep writing to files during cleanup.
     await _terminate_process(state.get("process"))
+
+    current = asyncio.current_task()
     upload_task = state.get("upload_task")
-    if upload_task and not upload_task.done():
+    if upload_task and upload_task is not current and not upload_task.done():
         upload_task.cancel()
         try:
-            await asyncio.wait_for(asyncio.shield(upload_task), timeout=1)
-        except Exception:
-            pass
+            await asyncio.wait_for(asyncio.gather(upload_task, return_exceptions=True), timeout=5)
+        except asyncio.TimeoutError:
+            log.warning("Upload task did not stop promptly after cancellation")
+
     worker_task = state.get("worker_task")
-    if worker_task and not worker_task.done() and worker_task is not asyncio.current_task():
+    if worker_task and worker_task is not current and not worker_task.done():
         worker_task.cancel()
+        try:
+            await asyncio.wait_for(asyncio.gather(worker_task, return_exceptions=True), timeout=5)
+        except asyncio.TimeoutError:
+            log.warning("Recording worker did not stop promptly after cancellation")
+
     _cleanup_task_files(state, user_thumbnails)
 
 
@@ -1013,7 +1027,7 @@ def register_recording_handlers(app, bot_globals):
             else f"ℹ️ No recording access entry for `{parts[1]}`."
         )
 
-    @app.on_callback_query(_data_prefix_filter("cancel_rec_"), group=0)
+    @app.on_callback_query(_data_prefix_filter("cancel_rec_"), group=-1)
     async def cancel_recording_callback(client, callback_query: CallbackQuery):
         m = re.match(r"^cancel_rec_(\d+)_([0-9a-fA-F]+)$", callback_query.data or "")
         if not m:
@@ -1046,7 +1060,7 @@ def register_recording_handlers(app, bot_globals):
                 pass
         await callback_query.answer("🛑 Task cancelled!", show_alert=False)
 
-    @app.on_callback_query(_data_prefix_filter("cl|"), group=0)
+    @app.on_callback_query(_data_prefix_filter("cl|"), group=-1)
     async def channel_list_callback(client, callback_query: CallbackQuery):
         data = (callback_query.data or "").split("|")
         if len(data) == 2 and data[1] == "noop":
