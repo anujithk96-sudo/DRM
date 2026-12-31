@@ -26,6 +26,8 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 OUTPUT_DIR = os.path.join(BASE_DIR, "recordings")
 DB_PATH = os.path.join(BASE_DIR, "recordings.sqlite3")
 
+ADMINS = {1727225499}
+
 SEGMENT_SECONDS = 40 * 60
 MAX_RECORD_SECONDS = 24 * 60 * 60
 MAX_PLAYLIST_BYTES = 30 * 1024 * 1024
@@ -397,7 +399,12 @@ def register_recording_handlers(app, bot_globals):
     _init_db()
 
     banned_users = bot_globals.get("BANNED_USERS", set())
-    admin_ids = set(bot_globals.get("ADMIN_IDS", set()))
+    admin_ids = set(ADMINS)
+    for item in bot_globals.get("ADMIN_IDS", set()) or ():
+        try:
+            admin_ids.add(int(item))
+        except (TypeError, ValueError):
+            pass
     owner_id = int(bot_globals.get("OWNER_ID", 0) or 0)
     if owner_id:
         admin_ids.add(owner_id)
@@ -481,6 +488,8 @@ def register_recording_handlers(app, bot_globals):
         if not user:
             return False
         uid = user.id
+        if is_admin(uid):
+            return True
         if uid in banned_users:
             await message.reply_text("🚫 You are not allowed to use this bot.")
             return False
@@ -516,7 +525,7 @@ def register_recording_handlers(app, bot_globals):
     ):
         max_tasks = min(MAX_USER_TASKS, int(bot_globals.get("USER_TASK_LIMIT", MAX_USER_TASKS)))
         active_tasks = bot_globals.get("ACTIVE_TASKS", {})
-        if active_tasks.get(user_id, 0) >= max_tasks:
+        if not is_admin(user_id) and active_tasks.get(user_id, 0) >= max_tasks:
             await message.reply_text(
                 f"⏳ Task limit reached! You can run at most {max_tasks} recording tasks at once."
             )
