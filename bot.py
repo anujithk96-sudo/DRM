@@ -26,7 +26,7 @@ from aiohttp import web
 from jiohotstar import register_jiohotstar_handlers
 from SonyLIV import register_sonyliv_handlers, is_sonyliv_url
 from Netflix import register_netflix_handlers
-from recording import register_recording_handlers
+from record.record import register_recording_handlers
 from youtube_formats import (
     SUPPORTED_VIDEO_HEIGHTS,
     supported_quality_heights,
