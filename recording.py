@@ -874,7 +874,7 @@ def register_recording_handlers(app, bot_globals):
                 "Usage:\n"
                 "/liverecord CHANNEL_ID HH:MM:SS Title\n"
                 "Examples:\n"
-                "/liverecord 123 00:10:00 News"
+                "/liverecord 123 00:01:00 News"
             )
             return
 
@@ -1106,7 +1106,8 @@ def register_recording_handlers(app, bot_globals):
             await callback_query.message.edit_text(
                 f"✅ **Selected channel**\n📺 `{selected['name']}`\n🆔 `{channel_id}`\n"
                 f"📂 `{selected['group_title'] or selected['playlist_title']}`\n\n"
-                f"To record, send:\n`/liverecord {channel_id} 00:10:00 {safe_title}`",
+                f"To record, send:\n`/liverecord {channel_id} 00:01:00 {safe_title}`\n\n"
+                "Change 00:01:00 to your required duration and edit the title if needed.",
                 reply_markup=InlineKeyboardMarkup(
                     [[InlineKeyboardButton("🔙 Back to channel list", callback_data=f"cl|p|{token}|0")]]
                 ),
