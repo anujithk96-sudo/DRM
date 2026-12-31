@@ -2179,8 +2179,14 @@ async def process_cloud_link(client, message, user_id, user_name, service, url, 
         finish_task(user_id)
 
 
-@app.on_message(filters.regex(r'https?://[^\s]+|magnet:\?xt=urn:btih:[a-zA-Z0-9]+') & (filters.group | filters.private) & ~filters.command(["ytdl", "record"]))
+@app.on_message(filters.regex(r'https?://[^\s]+|magnet:\?xt=urn:btih:[a-zA-Z0-9]+') & (filters.group | filters.private) & ~filters.command(["ytdl", "record", "rec", "recording", "addplaylist"]))
 async def auto_media_link(client: Client, message: Message):
+    # Playlist import is handled exclusively by recording.py.
+    # Never allow /addplaylist URL to enter the automatic media downloader.
+    command_text = (message.text or message.caption or "").strip().lower()
+    if command_text.startswith(("/addplaylist", "/addplaylist@")):
+        return
+
     user_id = message.from_user.id
 
     if user_id in BANNED_USERS:
