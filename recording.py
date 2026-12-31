@@ -437,6 +437,15 @@ async def _force_cancel_state(state: dict, user_thumbnails: dict):
     _cleanup_task_files(state, user_thumbnails)
 
 
+def _data_prefix_filter(prefix: str):
+    if hasattr(filters, "create"):
+        return filters.create(
+            lambda _, __, q: bool(getattr(q, "data", None) and str(q.data).startswith(prefix))
+        )
+    escaped = re.escape(prefix)
+    return filters.regex(rf"^{escaped}")
+
+
 def register_recording_handlers(app, bot_globals):
     """Register recording, playlist, premium, and instant-cancel handlers on Pyrogram app."""
     _init_db()
@@ -1004,10 +1013,7 @@ def register_recording_handlers(app, bot_globals):
             else f"ℹ️ No recording access entry for `{parts[1]}`."
         )
 
-    @app.on_callback_query(
-        filters.custom(lambda _, __, q: bool(q.data and q.data.startswith("cancel_rec_"))),
-        group=0,
-    )
+    @app.on_callback_query(_data_prefix_filter("cancel_rec_"), group=0)
     async def cancel_recording_callback(client, callback_query: CallbackQuery):
         m = re.match(r"^cancel_rec_(\d+)_([0-9a-fA-F]+)$", callback_query.data or "")
         if not m:
@@ -1040,10 +1046,7 @@ def register_recording_handlers(app, bot_globals):
                 pass
         await callback_query.answer("🛑 Task cancelled!", show_alert=False)
 
-    @app.on_callback_query(
-        filters.custom(lambda _, __, q: bool(q.data and q.data.startswith("cl|"))),
-        group=0,
-    )
+    @app.on_callback_query(_data_prefix_filter("cl|"), group=0)
     async def channel_list_callback(client, callback_query: CallbackQuery):
         data = (callback_query.data or "").split("|")
         if len(data) == 2 and data[1] == "noop":
