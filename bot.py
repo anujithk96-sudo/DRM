@@ -1423,11 +1423,28 @@ async def callback_handler(client: Client, callback_query: CallbackQuery):
             return
         if user_id == task_user_id or user_id in ADMINS:
             request_task_cancel(task_user_id)
+
+            # Also cancel any active recording tasks owned by this user.
+            try:
+                from recording import ACTIVE_RECORDING_TASKS, _force_cancel_state
+
+                for (recording_user_id, task_id), state in list(ACTIVE_RECORDING_TASKS.items()):
+                    if recording_user_id == task_user_id:
+                        try:
+                            await _force_cancel_state(state, USER_THUMBNAILS)
+                        except Exception as recording_cancel_error:
+                            logging.warning(
+                                "Failed to cancel recording task %s for user %s: %s",
+                                task_id, task_user_id, recording_cancel_error
+                            )
+            except (ImportError, AttributeError) as recording_import_error:
+                logging.warning("Recording cancellation integration unavailable: %s", recording_import_error)
+
             try:
                 await callback_query.message.edit_reply_markup(reply_markup=None)
             except Exception:
                 pass
-            await callback_query.answer("🛑 Cancellation signal sent. Download/upload will stop.", show_alert=True)
+            await callback_query.answer("🛑 Cancellation signal sent. Download/upload/recording tasks will stop.", show_alert=True)
         else:
             await callback_query.answer("❌ You are not authorized to cancel this task!", show_alert=True)
 
