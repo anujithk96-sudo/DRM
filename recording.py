@@ -386,13 +386,55 @@ async def _terminate_process(process):
     if process and process.returncode is None:
         try:
             process.terminate()
-            await asyncio.wait_for(process.wait(), timeout=5)
+            await asyncio.wait_for(process.wait(), timeout=3)
         except Exception:
             try:
                 process.kill()
                 await process.wait()
             except Exception:
                 pass
+
+
+def _cleanup_task_files(state: dict, user_thumbnails: dict):
+    for thumb in list(state.get("thumbs") or ()):
+        try:
+            if thumb and os.path.isfile(thumb) and thumb not in user_thumbnails.values():
+                os.remove(thumb)
+        except OSError:
+            pass
+    output_path = state.get("output_path")
+    for item in list(state.get("parts") or ()):
+        if item != output_path and item and os.path.isfile(item):
+            try:
+                os.remove(item)
+            except OSError:
+                pass
+    if output_path and os.path.isfile(output_path):
+        try:
+            os.remove(output_path)
+        except OSError:
+            pass
+
+
+async def _force_cancel_state(state: dict, user_thumbnails: dict):
+    state["cancelled"] = True
+    if state.get("event"):
+        try:
+            state["event"].set()
+        except Exception:
+            pass
+    await _terminate_process(state.get("process"))
+    upload_task = state.get("upload_task")
+    if upload_task and not upload_task.done():
+        upload_task.cancel()
+        try:
+            await asyncio.wait_for(asyncio.shield(upload_task), timeout=1)
+        except Exception:
+            pass
+    worker_task = state.get("worker_task")
+    if worker_task and not worker_task.done() and worker_task is not asyncio.current_task():
+        worker_task.cancel()
+    _cleanup_task_files(state, user_thumbnails)
 
 
 def register_recording_handlers(app, bot_globals):
@@ -538,21 +580,25 @@ def register_recording_handlers(app, bot_globals):
         task_id = secrets.token_hex(4)
         task_key = (user_id, task_id)
         task_event = register_task(user_id)
+        safe_title = _safe_title(title)
+        output_path = os.path.abspath(
+            os.path.join(OUTPUT_DIR, f"{safe_title}_{user_id}_{int(time.time())}.mp4")
+        )
+
         state = {
             "cancelled": False,
             "process": None,
             "event": task_event,
             "user_id": user_id,
+            "chat_id": message.chat.id,
+            "status_msg": None,
+            "output_path": output_path,
+            "parts": [],
+            "thumbs": [],
+            "upload_task": None,
+            "worker_task": asyncio.current_task(),
         }
         ACTIVE_RECORDING_TASKS[task_key] = state
-
-        safe_title = _safe_title(title)
-        output_path = os.path.abspath(
-            os.path.join(OUTPUT_DIR, f"{safe_title}_{user_id}_{int(time.time())}.mp4")
-        )
-        parts = []
-        thumbs = []
-        status = None
 
         def is_cancelled() -> bool:
             return bool(state["cancelled"] or task_cancelled(user_id) or task_event.is_set())
@@ -566,9 +612,10 @@ def register_recording_handlers(app, bot_globals):
                 "📡 Connecting to stream...",
                 reply_markup=_cancel_keyboard(user_id, task_id),
             )
+            state["status_msg"] = status
 
             if is_cancelled():
-                raise RuntimeError("Recording cancelled by user")
+                raise asyncio.CancelledError()
 
             await status.edit_text(
                 f"🔴 **Recording in progress...**\n"
@@ -607,18 +654,18 @@ def register_recording_handlers(app, bot_globals):
             while process.returncode is None:
                 if is_cancelled():
                     await _terminate_process(process)
-                    raise RuntimeError("Recording cancelled by user")
+                    raise asyncio.CancelledError()
                 if time.monotonic() - started_at > seconds + 120:
                     await _terminate_process(process)
                     raise RuntimeError("Recording timed out while waiting for stream data")
                 try:
-                    await asyncio.wait_for(process.wait(), timeout=0.5)
+                    await asyncio.wait_for(process.wait(), timeout=0.4)
                 except asyncio.TimeoutError:
                     pass
 
             stderr = await process.stderr.read() if process.stderr else b""
             if is_cancelled():
-                raise RuntimeError("Recording cancelled by user")
+                raise asyncio.CancelledError()
             if process.returncode != 0:
                 detail = stderr.decode("utf-8", "ignore").strip()[-900:]
                 raise RuntimeError(detail or f"FFmpeg exited with code {process.returncode}")
@@ -628,6 +675,7 @@ def register_recording_handlers(app, bot_globals):
                 raise RuntimeError("No video was recorded. Stream may be offline or unsupported.")
 
             parts = await asyncio.to_thread(_split_recording, output_path)
+            state["parts"] = parts
             total_parts = len(parts)
             recorded_duration, width, height = get_video_info(output_path)
             if recorded_duration <= 0:
@@ -635,7 +683,7 @@ def register_recording_handlers(app, bot_globals):
 
             for index, part_path in enumerate(parts, 1):
                 if is_cancelled():
-                    raise RuntimeError("Upload cancelled by user")
+                    raise asyncio.CancelledError()
 
                 part_size = os.path.getsize(part_path)
                 part_duration = max(1, recorded_duration // total_parts)
@@ -656,14 +704,14 @@ def register_recording_handlers(app, bot_globals):
                     if not thumb_path:
                         thumb_path = generate_thumbnail(part_path, user_id)
                 if thumb_path:
-                    thumbs.append(thumb_path)
+                    state["thumbs"].append(thumb_path)
                 valid_thumb = thumb_path if thumb_path and os.path.isfile(thumb_path) else None
 
                 upload_state = {"last_edit": 0.0, "start": time.monotonic()}
 
                 async def upload_progress(current, total):
                     if is_cancelled():
-                        raise RuntimeError("Upload cancelled by user")
+                        raise asyncio.CancelledError()
                     now = time.monotonic()
                     if now - upload_state["last_edit"] < 2.0 and current < total:
                         return
@@ -691,7 +739,7 @@ def register_recording_handlers(app, bot_globals):
                     except Exception:
                         pass
 
-                await client.send_video(
+                upload_coro = client.send_video(
                     chat_id=message.chat.id,
                     video=part_path,
                     caption=caption,
@@ -702,47 +750,47 @@ def register_recording_handlers(app, bot_globals):
                     supports_streaming=True,
                     progress=upload_progress,
                 )
-
-            try:
-                await status.delete()
-            except Exception:
-                pass
-
-        except Exception as exc:
-            cancelled = is_cancelled() or "cancel" in str(exc).lower()
-            error_text = (
-                "🛑 Recording / upload cancelled."
-                if cancelled
-                else f"❌ **Recording failed**\n\n`{str(exc)[:900]}`"
-            )
-            if status:
+                upload_task = asyncio.create_task(upload_coro)
+                state["upload_task"] = upload_task
                 try:
-                    await status.edit_text(error_text, reply_markup=None)
+                    await upload_task
+                finally:
+                    state["upload_task"] = None
+
+            if state["status_msg"]:
+                try:
+                    await state["status_msg"].delete()
                 except Exception:
                     pass
+
+        except asyncio.CancelledError:
+            if state["status_msg"]:
+                try:
+                    await state["status_msg"].delete()
+                except Exception:
+                    pass
+        except Exception as exc:
+            cancelled = is_cancelled() or "cancel" in str(exc).lower()
+            if cancelled:
+                if state["status_msg"]:
+                    try:
+                        await state["status_msg"].delete()
+                    except Exception:
+                        pass
             else:
-                await message.reply_text(error_text)
+                error_text = f"❌ **Recording failed**\n\n`{str(exc)[:900]}`"
+                if state["status_msg"]:
+                    try:
+                        await state["status_msg"].edit_text(error_text, reply_markup=None)
+                    except Exception:
+                        pass
+                else:
+                    await message.reply_text(error_text)
             log.exception("Recording task %s failed for user %s", task_id, user_id)
         finally:
             await _terminate_process(state.get("process"))
+            _cleanup_task_files(state, user_thumbnails)
             ACTIVE_RECORDING_TASKS.pop(task_key, None)
-            for thumb in thumbs:
-                try:
-                    if thumb and os.path.isfile(thumb) and thumb not in user_thumbnails.values():
-                        os.remove(thumb)
-                except OSError:
-                    pass
-            for item in parts:
-                if item != output_path and os.path.isfile(item):
-                    try:
-                        os.remove(item)
-                    except OSError:
-                        pass
-            if os.path.isfile(output_path):
-                try:
-                    os.remove(output_path)
-                except OSError:
-                    log.warning("Could not remove recording temp file: %s", output_path)
             finish_task(user_id)
 
     @app.on_message(
@@ -956,10 +1004,17 @@ def register_recording_handlers(app, bot_globals):
             else f"ℹ️ No recording access entry for `{parts[1]}`."
         )
 
-    @app.on_callback_query(filters.regex(r"^cancel_rec_(\d+)_([0-9a-fA-F]+)$"))
+    @app.on_callback_query(
+        filters.custom(lambda _, __, q: bool(q.data and q.data.startswith("cancel_rec_"))),
+        group=0,
+    )
     async def cancel_recording_callback(client, callback_query: CallbackQuery):
-        target_uid = int(callback_query.matches[0].group(1))
-        task_id = callback_query.matches[0].group(2)
+        m = re.match(r"^cancel_rec_(\d+)_([0-9a-fA-F]+)$", callback_query.data or "")
+        if not m:
+            await callback_query.answer("Invalid cancel button.", show_alert=True)
+            return
+        target_uid = int(m.group(1))
+        task_id = m.group(2)
         clicker_uid = callback_query.from_user.id if callback_query.from_user else 0
 
         if clicker_uid != target_uid and not is_admin(clicker_uid):
@@ -968,20 +1023,27 @@ def register_recording_handlers(app, bot_globals):
 
         state = ACTIVE_RECORDING_TASKS.get((target_uid, task_id))
         if not state:
-            await callback_query.answer("Task already finished or cancelled.", show_alert=False)
+            try:
+                await callback_query.message.delete()
+            except Exception:
+                pass
+            await callback_query.answer("🛑 Cancelled & deleted!", show_alert=False)
             return
 
-        state["cancelled"] = True
-        if state.get("event"):
-            state["event"].set()
-        await _terminate_process(state.get("process"))
-        await callback_query.answer("🛑 Cancelled!", show_alert=False)
+        await _force_cancel_state(state, user_thumbnails)
         try:
-            await callback_query.message.edit_text("🛑 **Cancelling task...**", reply_markup=None)
+            await callback_query.message.delete()
         except Exception:
-            pass
+            try:
+                await callback_query.message.edit_text("🛑 **Cancelled!**", reply_markup=None)
+            except Exception:
+                pass
+        await callback_query.answer("🛑 Task cancelled!", show_alert=False)
 
-    @app.on_callback_query(filters.regex(r"^cl\|"))
+    @app.on_callback_query(
+        filters.custom(lambda _, __, q: bool(q.data and q.data.startswith("cl|"))),
+        group=0,
+    )
     async def channel_list_callback(client, callback_query: CallbackQuery):
         data = (callback_query.data or "").split("|")
         if len(data) == 2 and data[1] == "noop":
