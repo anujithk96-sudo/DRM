@@ -5,6 +5,7 @@ accessible, authorized streams; DRM protection is not bypassed.
 """
 
 import asyncio
+import html
 import json
 import logging
 import os
@@ -18,6 +19,7 @@ import urllib.request
 from urllib.parse import urljoin, urlparse
 
 from pyrogram import filters
+from pyrogram.enums import ParseMode
 from pyrogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
 
 log = logging.getLogger(__name__)
@@ -37,8 +39,70 @@ CHANNELS_PER_PAGE = 8
 THUMB_SEEK_SECONDS = int(os.environ.get("THUMB_SEEK_SECONDS", "5"))
 FORCE_SUB_CHANNEL = os.environ.get("FORCE_SUB_CHANNEL", "Allu_Otts").lstrip("@").strip()
 
+CUSTOM_EMOJI_IDS = {
+    "lock": "5197288647275071607",
+    "heart": "6147539230823292517",
+    "check": "5895231943955451762",
+    "ban": "5240241223632954241",
+    "ban_alt": "5872829476143894491",
+    "cross": "5465665476971471368",
+    "bolt": "5431449001532594346",
+    "hourglass": "5386367538735104399",
+    "rec_live": "5852753450382659113",
+    "rec_start": "5852753450382659113",
+    "search": "5231012545799666522",
+    "stop": "5370675038200541160",
+    "folder": "5800835941543186089",
+    "books": "5222444124698853913",
+    "megaphone": "5771695636411847302",
+    "info": "5334544901428229844",
+    "movie": "5375464961822695044",
+    "tv": "5839354140261619193",
+    "smile": "5402549639771596623",
+    "soon": "5440621591387980068",
+    "box": "5967456680940671207",
+    "inbox": "5443127283898405358",
+    "outbox": "5445355530111437729",
+    "camera": "5890744068203352126",
+    "timer": "5382194935057372936",
+}
+
+
+def _tg_emoji(key: str, fallback: str) -> str:
+    emoji_id = CUSTOM_EMOJI_IDS.get(key)
+    if emoji_id:
+        return f'<tg-emoji emoji-id="{emoji_id}">{fallback}</tg-emoji>'
+    return fallback
+
+
+E_LOCK = _tg_emoji("lock", "🛡")
+E_HEART = _tg_emoji("heart", "❤️")
+E_CHECK = _tg_emoji("check", "✅")
+E_BAN = _tg_emoji("ban", "🚫")
+E_BAN_ALT = _tg_emoji("ban_alt", "🚫")
+E_CROSS = _tg_emoji("cross", "❌")
+E_BOLT = _tg_emoji("bolt", "⚡️")
+E_HOURGLASS = _tg_emoji("hourglass", "⌛")
+E_REC_START = _tg_emoji("rec_start", "🔴")
+E_REC_LIVE = _tg_emoji("rec_live", "🔴")
+E_SEARCH = _tg_emoji("search", "🔍")
+E_STOP = _tg_emoji("stop", "⛔️")
+E_FOLDER = _tg_emoji("folder", "#⃣")
+E_BOOKS = _tg_emoji("books", "🔖")
+E_MEGAPHONE = _tg_emoji("megaphone", "📢")
+E_INFO = _tg_emoji("info", "ℹ️")
+E_MOVIE = _tg_emoji("movie", "🎬")
+E_TV = _tg_emoji("tv", "🛜")
+E_SMILE = _tg_emoji("smile", "😊")
+E_SOON = _tg_emoji("soon", "🔜")
+E_BOX = _tg_emoji("box", "🗃")
+E_INBOX = _tg_emoji("inbox", "📥")
+E_OUTBOX = _tg_emoji("outbox", "📤")
+E_CAMERA = _tg_emoji("camera", "📷")
+E_TIMER = _tg_emoji("timer", "⏱")
+
 NO_SUB_MESSAGE = (
-    "🔒 You haven't subscribed yet.\n\n"
+    f"{E_LOCK} You haven't subscribed yet.\n\n"
     "Check /plan and contact the owner to get a subscription."
 )
 
@@ -168,6 +232,24 @@ def _default_human_bytes(num_bytes: int) -> str:
     return "0 B"
 
 
+def _normalize_footer_html(footer_text: str) -> str:
+    default_footer = (
+        f"\n\n<b>Powered by Anujith &amp; Vishnu</b> {E_HEART}\n"
+        "@Allu_Otts"
+    )
+    if not footer_text:
+        return default_footer
+    cleaned = re.sub(r"</?blockquote[^>]*>", "", footer_text, flags=re.I)
+    cleaned = re.sub(r"(?m)^\s*>\s*", "", cleaned)
+    cleaned = re.sub(r"\*\*(.*?)\*\*", r"<b>\1</b>", cleaned)
+    cleaned = cleaned.replace("❤️", E_HEART)
+    cleaned = re.sub(r"&(?!amp;|lt;|gt;|quot;|#\d+;|#x[0-9a-fA-F]+;)", "&amp;", cleaned)
+    cleaned = cleaned.strip()
+    if not cleaned or cleaned == "@Allu_Otts":
+        return default_footer
+    return f"\n\n{cleaned}"
+
+
 def _build_video_caption(
     title: str,
     channel_name: str,
@@ -183,18 +265,28 @@ def _build_video_caption(
         if total_parts and total_parts > 1
         else title
     )
-    footer = footer_text or (
-        "\n> Powered by Anujith & Vishnu❤️\n"
-        "> @Allu_Otts"
-    )
+    footer = _normalize_footer_html(footer_text)
     return (
-        f"🎬 Title: {title_line}\n\n"
-        f"📺 Channel Name 😊 {channel_name}\n"
-        f"🆔 Channel ID: `{channel_id}`\n"
-        f"🕒 Time: {duration_text}\n"
-        f"📦 Size: `{size_text}`"
+        f"{E_MOVIE} Title: {html.escape(title_line)}\n\n"
+        f"{E_TV} Channel Name {E_SMILE} {html.escape(channel_name)}\n"
+        f"🆔 Channel ID: <code>{html.escape(str(channel_id))}</code>\n"
+        f"🕒 Time: {html.escape(duration_text)}\n"
+        f"{E_BOX} Size: <code>{html.escape(size_text)}</code>"
         f"{footer}"
     )
+
+
+async def _safe_edit_html(client, message, text: str, reply_markup=None):
+    try:
+        return await message.edit_text(text, parse_mode=ParseMode.HTML, reply_markup=reply_markup)
+    except TypeError:
+        return await client.edit_message_text(
+            chat_id=message.chat.id,
+            message_id=message.id,
+            text=text,
+            parse_mode=ParseMode.HTML,
+            reply_markup=reply_markup,
+        )
 
 
 def _save_playlist(title: str, url: str, added_by: int) -> int:
@@ -428,7 +520,6 @@ async def _force_cancel_state(state: dict, user_thumbnails: dict):
         except Exception:
             log.exception("Could not signal recording cancellation")
 
-    # Stop ffmpeg first so it cannot keep writing to files during cleanup.
     await _terminate_process(state.get("process"))
 
     current = asyncio.current_task()
@@ -483,7 +574,10 @@ def register_recording_handlers(app, bot_globals):
     generate_thumbnail = bot_globals["generate_thumbnail"]
     user_thumbnails = bot_globals.get("USER_THUMBNAILS", {})
     human_bytes = bot_globals.get("human_bytes", _default_human_bytes)
-    footer = bot_globals.get("get_branding_footer", lambda: "\n> Powered by Anujith & Vishnu❤️\n> @Allu_Otts")
+    footer = bot_globals.get(
+        "get_branding_footer",
+        lambda: f"\n\n<b>Powered by Anujith &amp; Vishnu</b> {E_HEART}\n@Allu_Otts",
+    )
     is_user_subscribed = bot_globals.get("is_user_in_force_sub_channel")
 
     def is_admin(uid: int) -> bool:
@@ -557,7 +651,7 @@ def register_recording_handlers(app, bot_globals):
         if is_admin(uid):
             return True
         if uid in banned_users:
-            await message.reply_text("🚫 You are not allowed to use this bot.")
+            await message.reply_text(f"{E_BAN} You are not allowed to use this bot.", parse_mode=ParseMode.HTML)
             return False
         if callable(is_user_subscribed) and FORCE_SUB_CHANNEL:
             try:
@@ -566,15 +660,16 @@ def register_recording_handlers(app, bot_globals):
                 ok = True
             if not ok:
                 await message.reply_text(
-                    f"🔒 **Join Our Channel First!**\n\n"
-                    f"You must join @{FORCE_SUB_CHANNEL} to use this bot.",
+                    f"{E_LOCK} <b>Join Our Channel First!</b>\n\n"
+                    f"You must join @{html.escape(FORCE_SUB_CHANNEL)} to use this bot.",
+                    parse_mode=ParseMode.HTML,
                     reply_markup=InlineKeyboardMarkup(
-                        [[InlineKeyboardButton("📢 Update Channel", url=f"https://t.me/{FORCE_SUB_CHANNEL}")]]
+                        [[InlineKeyboardButton(f"{E_MEGAPHONE} Update Channel", url=f"https://t.me/{FORCE_SUB_CHANNEL}")]]
                     ),
                 )
                 return False
         if require_rec and not has_rec_access(uid):
-            await message.reply_text(NO_SUB_MESSAGE)
+            await message.reply_text(NO_SUB_MESSAGE, parse_mode=ParseMode.HTML)
             return False
         return True
 
@@ -593,11 +688,12 @@ def register_recording_handlers(app, bot_globals):
         active_tasks = bot_globals.get("ACTIVE_TASKS", {})
         if not is_admin(user_id) and active_tasks.get(user_id, 0) >= max_tasks:
             await message.reply_text(
-                f"⏳ Task limit reached! You can run at most {max_tasks} recording tasks at once."
+                f"{E_HOURGLASS} Task limit reached! You can run at most {max_tasks} recording tasks at once.",
+                parse_mode=ParseMode.HTML,
             )
             return
         if not shutil.which("ffmpeg"):
-            await message.reply_text("❌ FFmpeg is not installed on the server.")
+            await message.reply_text(f"{E_CROSS} FFmpeg is not installed on the server.", parse_mode=ParseMode.HTML)
             return
 
         task_id = secrets.token_hex(4)
@@ -628,11 +724,12 @@ def register_recording_handlers(app, bot_globals):
 
         try:
             status = await message.reply_text(
-                f"🔴 **Recording Starting...**\n"
-                f"🎬 Title: `{title}`\n"
-                f"📺 Channel: `{channel_name}` (`{channel_id}`)\n"
-                f"⏱ Duration: `{_format_duration(seconds)}`\n\n"
-                "📡 Connecting to stream...",
+                f"{E_REC_START} <b>Recording Starting...</b>\n"
+                f"{E_MOVIE} Title: <code>{html.escape(title)}</code>\n"
+                f"{E_TV} Channel: <code>{html.escape(channel_name)}</code> (<code>{html.escape(str(channel_id))}</code>)\n"
+                f"{E_TIMER} Duration: <code>{_format_duration(seconds)}</code>\n\n"
+                f"{E_SOON} Connecting to stream...",
+                parse_mode=ParseMode.HTML,
                 reply_markup=_cancel_keyboard(user_id, task_id),
             )
             state["status_msg"] = status
@@ -640,12 +737,14 @@ def register_recording_handlers(app, bot_globals):
             if is_cancelled():
                 raise asyncio.CancelledError()
 
-            await status.edit_text(
-                f"🔴 **Recording in progress...**\n"
-                f"🎬 Title: `{title}`\n"
-                f"📺 Channel: `{channel_name}` (`{channel_id}`)\n"
-                f"⏱ Target: `{_format_duration(seconds)}`\n\n"
-                "📥 Capturing the live stream. Please wait.",
+            await _safe_edit_html(
+                client,
+                status,
+                f"{E_REC_LIVE} <b>Recording in progress...</b>\n"
+                f"{E_MOVIE} Title: <code>{html.escape(title)}</code>\n"
+                f"{E_TV} Channel: <code>{html.escape(channel_name)}</code> (<code>{html.escape(str(channel_id))}</code>)\n"
+                f"{E_TIMER} Target: <code>{_format_duration(seconds)}</code>\n\n"
+                f"{E_INBOX} Capturing the live stream. Please wait.",
                 reply_markup=_cancel_keyboard(user_id, task_id),
             )
 
@@ -748,14 +847,16 @@ def register_recording_handlers(app, bot_globals):
 
                     part_label = f" (Part {index}/{total_parts})" if total_parts > 1 else ""
                     text = (
-                        f"📤 **Uploading{part_label}...**\n"
-                        f"🎬 `{title}`\n"
-                        f"`{bar}` **{pct:.1f}%**\n"
-                        f"📦 `{human_bytes(current)}` / `{human_bytes(total)}`\n"
-                        f"⚡ Speed: `{human_bytes(int(speed))}/s` | ⏳ ETA: `{_format_eta(eta)}`"
+                        f"{E_OUTBOX} <b>Uploading{html.escape(part_label)}...</b>\n"
+                        f"{E_MOVIE} <code>{html.escape(title)}</code>\n"
+                        f"<code>{bar}</code> <b>{pct:.1f}%</b>\n"
+                        f"{E_BOX} <code>{html.escape(human_bytes(current))}</code> / <code>{html.escape(human_bytes(total))}</code>\n"
+                        f"{E_BOLT} Speed: <code>{html.escape(human_bytes(int(speed)))}/s</code> | {E_HOURGLASS} ETA: <code>{_format_eta(eta)}</code>"
                     )
                     try:
-                        await status.edit_text(
+                        await _safe_edit_html(
+                            client,
+                            status,
                             text,
                             reply_markup=_cancel_keyboard(user_id, task_id, "✖️ Cancel Upload"),
                         )
@@ -766,6 +867,7 @@ def register_recording_handlers(app, bot_globals):
                     chat_id=message.chat.id,
                     video=part_path,
                     caption=caption,
+                    parse_mode=ParseMode.HTML,
                     duration=part_duration,
                     width=width or 0,
                     height=height or 0,
@@ -801,14 +903,14 @@ def register_recording_handlers(app, bot_globals):
                     except Exception:
                         pass
             else:
-                error_text = f"❌ **Recording failed**\n\n`{str(exc)[:900]}`"
+                error_text = f"{E_CROSS} <b>Recording failed</b>\n\n<code>{html.escape(str(exc)[:900])}</code>"
                 if state["status_msg"]:
                     try:
-                        await state["status_msg"].edit_text(error_text, reply_markup=None)
+                        await _safe_edit_html(client, state["status_msg"], error_text, reply_markup=None)
                     except Exception:
                         pass
                 else:
-                    await message.reply_text(error_text)
+                    await message.reply_text(error_text, parse_mode=ParseMode.HTML)
             log.exception("Recording task %s failed for user %s", task_id, user_id)
         finally:
             await _terminate_process(state.get("process"))
@@ -827,26 +929,28 @@ def register_recording_handlers(app, bot_globals):
         parts = (message.text or "").strip().split(maxsplit=3)
         if len(parts) < 4:
             await message.reply_text(
-                "🎥 M3U8 Recording\n\n"
+                f"{E_CAMERA} M3U8 Recording\n\n"
                 "Usage:\n"
                 "/record URL DURATION TITLE\n\n"
                 "Example:\n"
                 "/record https://example.com/playlist.m3u8 00:00:10 test\n\n"
-                "⏱ Duration format: HH:MM:SS\n"
-                "Maximum recording duration: 01:00:00"
+                f"{E_TIMER} Duration format: HH:MM:SS\n"
+                "Maximum recording duration: 01:00:00",
+                parse_mode=ParseMode.HTML,
             )
             return
 
         url, duration_text, title = parts[1], parts[2], _safe_title(parts[3])
         parsed = urlparse(url)
         if parsed.scheme not in ("http", "https") or not parsed.hostname:
-            await message.reply_text("❌ Please provide a valid public HTTP(S) M3U8/stream URL.")
+            await message.reply_text(f"{E_CROSS} Please provide a valid public HTTP(S) M3U8/stream URL.", parse_mode=ParseMode.HTML)
             return
         try:
             seconds = _parse_duration(duration_text, max_seconds=MAX_URL_RECORD_SECONDS)
         except ValueError:
             await message.reply_text(
-                "❌ Invalid duration. Use `HH:MM:SS`, for example `00:00:10` (max `01:00:00`)."
+                f"{E_CROSS} Invalid duration. Use <code>HH:MM:SS</code>, for example <code>00:00:10</code> (max <code>01:00:00</code>).",
+                parse_mode=ParseMode.HTML,
             )
             return
 
@@ -870,11 +974,12 @@ def register_recording_handlers(app, bot_globals):
         parts = (message.text or "").strip().split(maxsplit=3)
         if len(parts) < 4 or not parts[1].isdigit():
             await message.reply_text(
-                "🎥 Stream Recording\n\n"
+                f"{E_CAMERA} Stream Recording\n\n"
                 "Usage:\n"
                 "/liverecord CHANNEL_ID HH:MM:SS Title\n"
                 "Examples:\n"
-                "/liverecord 123 00:01:00 News"
+                "/liverecord 123 00:01:00 News",
+                parse_mode=ParseMode.HTML,
             )
             return
 
@@ -884,13 +989,14 @@ def register_recording_handlers(app, bot_globals):
         try:
             seconds = _parse_duration(duration_text, max_seconds=MAX_RECORD_SECONDS)
         except ValueError:
-            await message.reply_text("❌ Invalid duration. Use `HH:MM:SS` (max `24:00:00`).")
+            await message.reply_text(f"{E_CROSS} Invalid duration. Use <code>HH:MM:SS</code> (max <code>24:00:00</code>).", parse_mode=ParseMode.HTML)
             return
 
         channel = _get_channel(channel_id)
         if not channel:
             await message.reply_text(
-                f"❌ Channel ID `{channel_id}` not found. Use `/Channel_list NAME`."
+                f"{E_CROSS} Channel ID <code>{channel_id}</code> not found. Use <code>/Channel_list NAME</code>.",
+                parse_mode=ParseMode.HTML,
             )
             return
 
@@ -910,17 +1016,17 @@ def register_recording_handlers(app, bot_globals):
     async def add_playlist_cmd(client, message):
         user = message.from_user
         if not user or not is_admin(user.id):
-            await message.reply_text("⛔ Only admins can import a playlist.")
+            await message.reply_text(f"{E_BAN} Only admins can import a playlist.", parse_mode=ParseMode.HTML)
             return
         args = (message.text or "").split(maxsplit=1)
         if len(args) < 2:
-            await message.reply_text("Usage: `/addplaylist https://example.com/list.m3u`")
+            await message.reply_text("Usage: <code>/addplaylist https://example.com/list.m3u</code>", parse_mode=ParseMode.HTML)
             return
         url = args[1].strip()
         if urlparse(url).scheme not in ("http", "https"):
-            await message.reply_text("❌ Enter a valid HTTP/HTTPS M3U or M3U8 URL.")
+            await message.reply_text(f"{E_CROSS} Enter a valid HTTP/HTTPS M3U or M3U8 URL.", parse_mode=ParseMode.HTML)
             return
-        status = await message.reply_text("🔎 Importing M3U/M3U8 channel list...")
+        status = await message.reply_text(f"{E_SEARCH} Importing M3U/M3U8 channel list...", parse_mode=ParseMode.HTML)
         try:
             content = await asyncio.to_thread(_fetch_playlist, url)
             channels = _parse_m3u(content, url)
@@ -929,12 +1035,18 @@ def register_recording_handlers(app, bot_globals):
             title = urlparse(url).hostname or "M3U Playlist"
             playlist_id = _save_playlist(title, url, user.id)
             count = _replace_channels(playlist_id, channels)
-            await status.edit_text(
-                f"✅ **Playlist imported**\n📚 `{title}`\n🆔 Playlist ID: `{playlist_id}`\n"
-                f"📺 Channels: `{count}`\n\nUse `/Channel_list NAME` to search."
+            await _safe_edit_html(
+                client,
+                status,
+                f"{E_CHECK} <b>Playlist imported</b>\n{E_BOOKS} <code>{html.escape(title)}</code>\n🆔 Playlist ID: <code>{playlist_id}</code>\n"
+                f"{E_TV} Channels: <code>{count}</code>\n\nUse <code>/Channel_list NAME</code> to search.",
             )
         except Exception as exc:
-            await status.edit_text(f"❌ Import failed: `{str(exc)[:300]}`")
+            await _safe_edit_html(
+                client,
+                status,
+                f"{E_CROSS} Import failed: <code>{html.escape(str(exc)[:300])}</code>",
+            )
 
     @app.on_message(filters.command("Channel_list") & (filters.private | filters.group), group=1)
     async def channel_list_cmd(client, message):
@@ -943,14 +1055,15 @@ def register_recording_handlers(app, bot_globals):
         parts = (message.text or "").split(maxsplit=1)
         if len(parts) < 2 or not parts[1].strip():
             await message.reply_text(
-                "🔎 **Search channels and show IDs**\n\n"
-                "Usage: `/Channel_list NAME`\nExample: `/Channel_list Sun`"
+                f"{E_SEARCH} <b>Search channels and show IDs</b>\n\n"
+                "Usage: <code>/Channel_list NAME</code>\nExample: <code>/Channel_list Sun</code>",
+                parse_mode=ParseMode.HTML,
             )
             return
         query = parts[1].strip()
         rows = _search_channels(query)
         if not rows:
-            await message.reply_text("🔎 No matching channels. Admin can import one with `/addplaylist URL`.")
+            await message.reply_text(f"{E_SEARCH} No matching channels. Admin can import one with <code>/addplaylist URL</code>.", parse_mode=ParseMode.HTML)
             return
 
         token = secrets.token_hex(4)
@@ -962,8 +1075,9 @@ def register_recording_handlers(app, bot_globals):
         }
         total_pages = max(1, (len(rows) + CHANNELS_PER_PAGE - 1) // CHANNELS_PER_PAGE)
         await message.reply_text(
-            f"🔎 Channels matching: `{query}`\n📺 Found: `{len(rows)}`\n"
+            f"{E_SEARCH} Channels matching: <code>{html.escape(query)}</code>\n{E_TV} Found: <code>{len(rows)}</code>\n"
             f"Page 1/{total_pages}\n\nSelect a channel below.",
+            parse_mode=ParseMode.HTML,
             reply_markup=_channel_list_keyboard(token, rows, 0),
         )
 
@@ -971,60 +1085,62 @@ def register_recording_handlers(app, bot_globals):
     async def add_premium_cmd(client, message):
         user = message.from_user
         if not user or not is_admin(user.id):
-            await message.reply_text("⛔ Only admins can use /addpremium.")
+            await message.reply_text(f"{E_BAN} Only admins can use /addpremium.", parse_mode=ParseMode.HTML)
             return
         parts = (message.text or "").split()
         if len(parts) != 3 or not parts[1].isdigit() or not parts[2].isdigit():
-            await message.reply_text("Usage: `/addpremium USER_ID DAYS`")
+            await message.reply_text("Usage: <code>/addpremium USER_ID DAYS</code>", parse_mode=ParseMode.HTML)
             return
         target_id, days = int(parts[1]), int(parts[2])
         expires_at = add_premium(target_id, days, user.id)
         exp_str = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(expires_at))
-        await message.reply_text(f"✅ Premium added for `{target_id}` ({days} days).\nExpires: `{exp_str}`")
+        await message.reply_text(f"{E_CHECK} Premium added for <code>{target_id}</code> ({days} days).\nExpires: <code>{exp_str}</code>", parse_mode=ParseMode.HTML)
 
     @app.on_message(filters.command("removepremium") & (filters.private | filters.group), group=1)
     async def remove_premium_cmd(client, message):
         user = message.from_user
         if not user or not is_admin(user.id):
-            await message.reply_text("⛔ Only admins can use /removepremium.")
+            await message.reply_text(f"{E_BAN} Only admins can use /removepremium.", parse_mode=ParseMode.HTML)
             return
         parts = (message.text or "").split()
         if len(parts) != 2 or not parts[1].isdigit():
-            await message.reply_text("Usage: `/removepremium USER_ID`")
+            await message.reply_text("Usage: <code>/removepremium USER_ID</code>", parse_mode=ParseMode.HTML)
             return
         removed = remove_premium(int(parts[1]))
         await message.reply_text(
-            f"✅ Premium removed for `{parts[1]}`." if removed else f"ℹ️ No active premium for `{parts[1]}`."
+            f"{E_CHECK} Premium removed for <code>{parts[1]}</code>." if removed else f"{E_INFO} No active premium for <code>{parts[1]}</code>.",
+            parse_mode=ParseMode.HTML,
         )
 
     @app.on_message(filters.command("addrecpremium") & (filters.private | filters.group), group=1)
     async def add_rec_premium_cmd(client, message):
         user = message.from_user
         if not user or not is_admin(user.id):
-            await message.reply_text("⛔ Only admins can use /addrecpremium.")
+            await message.reply_text(f"{E_BAN} Only admins can use /addrecpremium.", parse_mode=ParseMode.HTML)
             return
         parts = (message.text or "").split()
         if len(parts) != 2 or not parts[1].isdigit():
-            await message.reply_text("Usage: `/addrecpremium USER_ID`")
+            await message.reply_text("Usage: <code>/addrecpremium USER_ID</code>", parse_mode=ParseMode.HTML)
             return
         add_rec_premium(int(parts[1]), user.id)
-        await message.reply_text(f"✅ Recording access granted to `{parts[1]}`.")
+        await message.reply_text(f"{E_CHECK} Recording access granted to <code>{parts[1]}</code>.", parse_mode=ParseMode.HTML)
 
     @app.on_message(filters.command("removerecpremium") & (filters.private | filters.group), group=1)
     async def remove_rec_premium_cmd(client, message):
         user = message.from_user
         if not user or not is_admin(user.id):
-            await message.reply_text("⛔ Only admins can use /removerecpremium.")
+            await message.reply_text(f"{E_BAN} Only admins can use /removerecpremium.", parse_mode=ParseMode.HTML)
             return
         parts = (message.text or "").split()
         if len(parts) != 2 or not parts[1].isdigit():
-            await message.reply_text("Usage: `/removerecpremium USER_ID`")
+            await message.reply_text("Usage: <code>/removerecpremium USER_ID</code>", parse_mode=ParseMode.HTML)
             return
         removed = remove_rec_premium(int(parts[1]))
         await message.reply_text(
-            f"✅ Recording access removed from `{parts[1]}`."
+            f"{E_CHECK} Recording access removed from <code>{parts[1]}</code>."
             if removed
-            else f"ℹ️ No recording access entry for `{parts[1]}`."
+            else f"{E_INFO} No recording access entry for <code>{parts[1]}</code>.",
+            parse_mode=ParseMode.HTML,
         )
 
     @app.on_callback_query(_data_prefix_filter("cancel_rec_"), group=-1)
@@ -1055,7 +1171,7 @@ def register_recording_handlers(app, bot_globals):
             await callback_query.message.delete()
         except Exception:
             try:
-                await callback_query.message.edit_text("🛑 **Cancelled!**", reply_markup=None)
+                await _safe_edit_html(client, callback_query.message, f"{E_STOP} <b>Cancelled!</b>", reply_markup=None)
             except Exception:
                 pass
         await callback_query.answer("🛑 Task cancelled!", show_alert=False)
@@ -1088,8 +1204,10 @@ def register_recording_handlers(app, bot_globals):
             if not 0 <= page < total_pages:
                 await callback_query.answer("Invalid page.", show_alert=True)
                 return
-            await callback_query.message.edit_text(
-                f"🔎 Channels matching: `{session['query']}`\n📺 Found: `{len(rows)}`\n"
+            await _safe_edit_html(
+                client,
+                callback_query.message,
+                f"{E_SEARCH} Channels matching: <code>{html.escape(session['query'])}</code>\n{E_TV} Found: <code>{len(rows)}</code>\n"
                 f"Page {page + 1}/{total_pages}\n\nSelect a channel below.",
                 reply_markup=_channel_list_keyboard(token, rows, page),
             )
@@ -1103,10 +1221,12 @@ def register_recording_handlers(app, bot_globals):
                 await callback_query.answer("Channel not found.", show_alert=True)
                 return
             safe_title = re.sub(r"\s+", " ", selected["name"]).strip()[:100]
-            await callback_query.message.edit_text(
-                f"✅ **Selected channel**\n📺 `{selected['name']}`\n🆔 `{channel_id}`\n"
-                f"📂 `{selected['group_title'] or selected['playlist_title']}`\n\n"
-                f"To record, send:\n`/liverecord {channel_id} 00:01:00 {safe_title}`\n\n"
+            await _safe_edit_html(
+                client,
+                callback_query.message,
+                f"{E_CHECK} <b>Selected channel</b>\n{E_TV} <code>{html.escape(selected['name'])}</code>\n🆔 <code>{channel_id}</code>\n"
+                f"{E_FOLDER} <code>{html.escape(selected['group_title'] or selected['playlist_title'])}</code>\n\n"
+                f"To record, send:\n<code>/liverecord {channel_id} 00:01:00 {html.escape(safe_title)}</code>\n\n"
                 "Change 00:01:00 to your required duration and edit the title if needed.",
                 reply_markup=InlineKeyboardMarkup(
                     [[InlineKeyboardButton("🔙 Back to channel list", callback_data=f"cl|p|{token}|0")]]
