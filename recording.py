@@ -40,23 +40,22 @@ THUMB_SEEK_SECONDS = int(os.environ.get("THUMB_SEEK_SECONDS", "5"))
 FORCE_SUB_CHANNEL = os.environ.get("FORCE_SUB_CHANNEL", "Allu_Otts").lstrip("@").strip()
 
 CUSTOM_EMOJI_IDS = {
-    "lock": "5296369303661067030",
+    "lock": "5197288647275071607",
     "heart": "6147539230823292517",
-    "check": "6255572415825329274",
+    "check": "5895231943955451762",
     "ban": "5240241223632954241",
-    "cross": "5210952531676504517",
-    "bolt_upload": "5456140674028019486",
-    "bolt_alt": "5431449001532594346",
+    "ban_alt": "5872829476143894491",
+    "cross": "5465665476971471368",
+    "bolt": "5431449001532594346",
     "hourglass": "5386367538735104399",
-    "rec_start": "5411225014148014586",
     "rec_live": "5852753450382659113",
+    "rec_start": "5852753450382659113",
     "search": "5231012545799666522",
-    "back": "6147727187182100122",
     "stop": "5370675038200541160",
     "folder": "5800835941543186089",
-    "books": "6145434494984790189",
+    "books": "5222444124698853913",
     "megaphone": "5771695636411847302",
-    "info": "5776121926627888870",
+    "info": "5334544901428229844",
     "movie": "5375464961822695044",
     "tv": "5839354140261619193",
     "smile": "5402549639771596623",
@@ -64,7 +63,7 @@ CUSTOM_EMOJI_IDS = {
     "box": "5967456680940671207",
     "inbox": "5443127283898405358",
     "outbox": "5445355530111437729",
-    "camera": "6005986106703613755",
+    "camera": "5890744068203352126",
     "timer": "5382194935057372936",
 }
 
@@ -76,28 +75,27 @@ def _tg_emoji(key: str, fallback: str) -> str:
     return fallback
 
 
-E_LOCK = _tg_emoji("lock", "🔒")
+E_LOCK = _tg_emoji("lock", "🛡")
 E_HEART = _tg_emoji("heart", "❤️")
 E_CHECK = _tg_emoji("check", "✅")
 E_BAN = _tg_emoji("ban", "🚫")
+E_BAN_ALT = _tg_emoji("ban_alt", "🚫")
 E_CROSS = _tg_emoji("cross", "❌")
-E_BOLT = _tg_emoji("bolt_upload", "⚡️")
-E_BOLT_ALT = _tg_emoji("bolt_alt", "⚡️")
+E_BOLT = _tg_emoji("bolt", "⚡️")
 E_HOURGLASS = _tg_emoji("hourglass", "⌛")
 E_REC_START = _tg_emoji("rec_start", "🔴")
 E_REC_LIVE = _tg_emoji("rec_live", "🔴")
 E_SEARCH = _tg_emoji("search", "🔍")
-E_BACK = _tg_emoji("back", "🔙")
-E_STOP = _tg_emoji("stop", "🛑")
-E_FOLDER = _tg_emoji("folder", "📂")
-E_BOOKS = _tg_emoji("books", "📚")
+E_STOP = _tg_emoji("stop", "⛔️")
+E_FOLDER = _tg_emoji("folder", "#⃣")
+E_BOOKS = _tg_emoji("books", "🔖")
 E_MEGAPHONE = _tg_emoji("megaphone", "📢")
 E_INFO = _tg_emoji("info", "ℹ️")
 E_MOVIE = _tg_emoji("movie", "🎬")
-E_TV = _tg_emoji("tv", "📺")
+E_TV = _tg_emoji("tv", "🛜")
 E_SMILE = _tg_emoji("smile", "😊")
 E_SOON = _tg_emoji("soon", "🔜")
-E_BOX = _tg_emoji("box", "📦")
+E_BOX = _tg_emoji("box", "🗃")
 E_INBOX = _tg_emoji("inbox", "📥")
 E_OUTBOX = _tg_emoji("outbox", "📤")
 E_CAMERA = _tg_emoji("camera", "📷")
@@ -1232,7 +1230,7 @@ def register_recording_handlers(app, bot_globals):
                 f"To record, send:\n<code>/liverecord {channel_id} 00:01:00 {html.escape(safe_title)}</code>\n\n"
                 "Change 00:01:00 to your required duration and edit the title if needed.",
                 reply_markup=InlineKeyboardMarkup(
-                    [[InlineKeyboardButton(f"{E_BACK} Back to channel list", callback_data=f"cl|p|{token}|0")]]
+                    [[InlineKeyboardButton("🔙 Back to channel list", callback_data=f"cl|p|{token}|0")]]
                 ),
             )
             await callback_query.answer("Channel selected")
