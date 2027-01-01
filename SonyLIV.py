@@ -1,3 +1,41 @@
+
+
+# Telegram custom animated emoji support for HTML-formatted messages.
+import re
+_CUSTOM_EMOJI_IDS = {
+    '🛡': '5197288647275071607',
+    '✅': '5895231943955451762',
+    '❌': '5465665476971471368',
+    '🚫': '5872829476143894491',
+    '⚡️': '5431449001532594346',
+    '⌛': '5386367538735104399',
+    '🔴': '5852753450382659113',
+    '🔍': '5231012545799666522',
+    '⛔️': '5370675038200541160',
+    '#⃣': '5800835941543186089',
+    '🔖': '5222444124698853913',
+    '📢': '5771695636411847302',
+    'ℹ️': '5334544901428229844',
+    '🎬': '5375464961822695044',
+    '🛜': '5839354140261619193',
+    '😊': '5402549639771596623',
+    '🔜': '5440621591387980068',
+    '🗃': '5967456680940671207',
+    '📥': '5443127283898405358',
+    '📤': '5445355530111437729',
+    '📷': '5890744068203352126',
+    '⏱': '5382194935057372936',
+}
+_CUSTOM_EMOJI_PATTERN = re.compile("|".join(re.escape(item) for item in sorted(_CUSTOM_EMOJI_IDS, key=len, reverse=True)))
+
+def custom_emoji_text(value):
+    if not isinstance(value, str):
+        return value
+    return _CUSTOM_EMOJI_PATTERN.sub(
+        lambda match: f'<tg-emoji emoji-id="{_CUSTOM_EMOJI_IDS[match.group(0)]}">{match.group(0)}</tg-emoji>',
+        value,
+    )
+
 import asyncio
 import html
 import logging
@@ -882,7 +920,7 @@ def register_sonyliv_handlers(
             await callback_query.answer("🛑 Cancelling download/upload...", show_alert=False)
             try:
                 await callback_query.message.edit_text(
-                    "🛑 <b>Cancelling task...</b>",
+                    custom_emoji_text("🛑 <b>Cancelling task...</b>"),
                     parse_mode=ParseMode.HTML,
                 )
             except Exception:
@@ -940,7 +978,7 @@ def register_sonyliv_handlers(
                     "selected_langs": {available_langs[0]} if available_langs else set(),
                 }
                 await status_msg.edit_text(
-                    _build_episode_list_text(series_title, len(episodes), 0),
+                    custom_emoji_text(_build_episode_list_text(series_title, len(episodes), 0)),
                     reply_markup=_build_episode_list_keyboard(episodes, set(), page=0),
                     parse_mode=ParseMode.HTML,
                 )
@@ -968,13 +1006,13 @@ def register_sonyliv_handlers(
                 "selected_langs": {available_langs[0]} if available_langs else set(),
             }
             await status_msg.edit_text(
-                f"🎬 <b>{html.escape(norm_title)}</b>\n\n👇 <b>Select quality:</b>",
+                custom_emoji_text(f"🎬 <b>{html.escape(norm_title)}</b>\n\n👇 <b>Select quality:</b>"),
                 reply_markup=_build_quality_keyboard(),
                 parse_mode=ParseMode.HTML,
             )
         except Exception as exc:
             await status_msg.edit_text(
-                f"❌ Could not fetch SonyLIV info: <code>{html.escape(clean_ansi(exc)[:500])}</code>",
+                custom_emoji_text(f"❌ Could not fetch SonyLIV info: <code>{html.escape(clean_ansi(exc)[:500])}</code>"),
                 parse_mode=ParseMode.HTML,
             )
 
@@ -994,7 +1032,7 @@ def register_sonyliv_handlers(
         episodes = data["episodes"]
         selected = data.setdefault("selected_episodes", set())
         await callback_query.message.edit_text(
-            _build_episode_list_text(data["title"], len(episodes), len(selected)),
+            custom_emoji_text(_build_episode_list_text(data["title"], len(episodes), len(selected))),
             reply_markup=_build_episode_list_keyboard(episodes, selected, page=page),
             parse_mode=ParseMode.HTML,
         )
@@ -1019,7 +1057,7 @@ def register_sonyliv_handlers(
 
         episodes = data["episodes"]
         await callback_query.message.edit_text(
-            _build_episode_list_text(data["title"], len(episodes), len(selected)),
+            custom_emoji_text(_build_episode_list_text(data["title"], len(episodes), len(selected))),
             reply_markup=_build_episode_list_keyboard(episodes, selected, page=page),
             parse_mode=ParseMode.HTML,
         )
@@ -1060,7 +1098,7 @@ def register_sonyliv_handlers(
             f"👇 <b>Select quality:</b>"
         )
         await callback_query.message.edit_text(
-            header,
+            custom_emoji_text(header),
             reply_markup=_build_quality_keyboard(),
             parse_mode=ParseMode.HTML,
         )
@@ -1082,7 +1120,7 @@ def register_sonyliv_handlers(
             data["selected_langs"] = {available_langs[0]}
 
         await callback_query.message.edit_text(
-            _build_language_prompt_text(available_langs, lang_tags),
+            custom_emoji_text(_build_language_prompt_text(available_langs, lang_tags)),
             reply_markup=_build_language_keyboard(available_langs, data["selected_langs"], lang_tags),
             parse_mode=ParseMode.HTML,
         )
@@ -1096,7 +1134,7 @@ def register_sonyliv_handlers(
             await callback_query.answer("❌ Link expired. Send the URL again.", show_alert=True)
             return
         await callback_query.message.edit_text(
-            f"🎬 <b>{html.escape(data['title'])}</b>\n\n👇 <b>Select quality:</b>",
+            custom_emoji_text(f"🎬 <b>{html.escape(data['title'])}</b>\n\n👇 <b>Select quality:</b>"),
             reply_markup=_build_quality_keyboard(),
             parse_mode=ParseMode.HTML,
         )
@@ -1121,7 +1159,7 @@ def register_sonyliv_handlers(
         lang_tags = data.get("lang_tags") or {}
 
         await callback_query.message.edit_text(
-            _build_language_prompt_text(available_langs, lang_tags),
+            custom_emoji_text(_build_language_prompt_text(available_langs, lang_tags)),
             reply_markup=_build_language_keyboard(available_langs, selected, lang_tags),
             parse_mode=ParseMode.HTML,
         )
@@ -1178,8 +1216,8 @@ def register_sonyliv_handlers(
         status_msg = await client.send_message(
             chat_id=callback_query.message.chat.id,
             text=(
-                f"⏳ Starting download ({html.escape(quality_label)}) "
-                f"[{html.escape(lang_summary)}]..."
+                custom_emoji_text(f"⏳ Starting download ({html.escape(quality_label)}) "
+                f"[{html.escape(lang_summary)}]...")
             ),
             reply_markup=cancel_markup,
             parse_mode=ParseMode.HTML,
@@ -1191,7 +1229,7 @@ def register_sonyliv_handlers(
             if user_id in SONYLIV_CANCEL_REQUESTS:
                 return
             try:
-                await status_msg.edit_text(text_val, reply_markup=reply_markup, parse_mode=ParseMode.HTML)
+                await status_msg.edit_text(custom_emoji_text(text_val), reply_markup=reply_markup, parse_mode=ParseMode.HTML)
             except Exception:
                 pass
 
@@ -1401,19 +1439,19 @@ def register_sonyliv_handlers(
                 pass
         except TaskCancelledError:
             try:
-                await status_msg.edit_text("🛑 <b>Download / Upload cancelled.</b>", parse_mode=ParseMode.HTML)
+                await status_msg.edit_text(custom_emoji_text("🛑 <b>Download / Upload cancelled.</b>"), parse_mode=ParseMode.HTML)
             except Exception:
                 pass
         except Exception as exc:
             if user_id in SONYLIV_CANCEL_REQUESTS:
                 try:
-                    await status_msg.edit_text("🛑 <b>Download / Upload cancelled.</b>", parse_mode=ParseMode.HTML)
+                    await status_msg.edit_text(custom_emoji_text("🛑 <b>Download / Upload cancelled.</b>"), parse_mode=ParseMode.HTML)
                 except Exception:
                     pass
             else:
                 try:
                     await status_msg.edit_text(
-                        f"❌ SonyLIV download failed: <code>{html.escape(clean_ansi(exc)[:600])}</code>",
+                        custom_emoji_text(f"❌ SonyLIV download failed: <code>{html.escape(clean_ansi(exc)[:600])}</code>"),
                         parse_mode=ParseMode.HTML,
                     )
                 except Exception:

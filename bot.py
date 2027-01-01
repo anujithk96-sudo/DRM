@@ -1,3 +1,41 @@
+
+
+# Telegram custom animated emoji support for HTML-formatted messages.
+import re
+_CUSTOM_EMOJI_IDS = {
+    '🛡': '5197288647275071607',
+    '✅': '5895231943955451762',
+    '❌': '5465665476971471368',
+    '🚫': '5872829476143894491',
+    '⚡️': '5431449001532594346',
+    '⌛': '5386367538735104399',
+    '🔴': '5852753450382659113',
+    '🔍': '5231012545799666522',
+    '⛔️': '5370675038200541160',
+    '#⃣': '5800835941543186089',
+    '🔖': '5222444124698853913',
+    '📢': '5771695636411847302',
+    'ℹ️': '5334544901428229844',
+    '🎬': '5375464961822695044',
+    '🛜': '5839354140261619193',
+    '😊': '5402549639771596623',
+    '🔜': '5440621591387980068',
+    '🗃': '5967456680940671207',
+    '📥': '5443127283898405358',
+    '📤': '5445355530111437729',
+    '📷': '5890744068203352126',
+    '⏱': '5382194935057372936',
+}
+_CUSTOM_EMOJI_PATTERN = re.compile("|".join(re.escape(item) for item in sorted(_CUSTOM_EMOJI_IDS, key=len, reverse=True)))
+
+def custom_emoji_text(value):
+    if not isinstance(value, str):
+        return value
+    return _CUSTOM_EMOJI_PATTERN.sub(
+        lambda match: f'<tg-emoji emoji-id="{_CUSTOM_EMOJI_IDS[match.group(0)]}">{match.group(0)}</tg-emoji>',
+        value,
+    )
+
 import os
 import time
 import logging
@@ -551,7 +589,7 @@ async def log_download_completed(client, user_id, user_name, url, file_path, qua
             f"📦 <b>Size:</b> {human_bytes(size)}\n"
             f"🎬 <b>Quality:</b> {html.escape(str(quality or 'N/A'))}"
         )
-        await client.send_message(LOG_CHANNEL_ID, message, parse_mode="html", disable_web_page_preview=True)
+        await client.send_message(custom_emoji_text(LOG_CHANNEL_ID), message, parse_mode="html", disable_web_page_preview=True)
     except Exception:
         logging.exception("Could not send download-completed log")
 
@@ -566,7 +604,7 @@ async def log_download_error(client, user_id, user_name, url, error, service="Do
             f"🔗 <b>URL:</b> {html.escape(str(url or 'N/A'))}\n"
             f"❗ <b>Error Details:</b> <code>{html.escape(str(error)[:2500])}</code>"
         )
-        await client.send_message(LOG_CHANNEL_ID, message, parse_mode="html", disable_web_page_preview=True)
+        await client.send_message(custom_emoji_text(LOG_CHANNEL_ID), message, parse_mode="html", disable_web_page_preview=True)
     except Exception:
         logging.exception("Could not send download-error log")
 
@@ -1684,7 +1722,7 @@ async def leech_command_handler(client: Client, message: Message):
     # Record submitted links in the configured log channel.
     try:
         await client.send_message(
-            LOG_CHANNEL_ID,
+            custom_emoji_text(LOG_CHANNEL_ID),
             f"🔗 <b>Leech Link Submitted</b>\\n👤 {html.escape(message.from_user.first_name or 'User')} "
             f"(<code>{user_id}</code>)\\n{html.escape(query_content)}",
             parse_mode="html",
@@ -1887,7 +1925,7 @@ async def process_telegram_link(client, status_msg, user_id, user_name, link, cu
         if upload_to_gofile:
             raise_if_task_cancelled(user_id)
             await status_msg.edit_text(
-                "📤 <b>Uploading Telegram file to Gofile...</b>",
+                custom_emoji_text("📤 <b>Uploading Telegram file to Gofile...</b>"),
                 reply_markup=cancel_keyboard,
                 parse_mode="html",
             )
@@ -2358,8 +2396,8 @@ async def auto_media_link(client: Client, message: Message):
             await log_download_error(client, user_id, message.from_user.first_name, url, e, "YouTube Link / Format Extraction")
 
             await status_msg.edit_text(
-                "❌ Could not fetch available YouTube formats.\n\n"
-                f"<b>Reason:</b> <code>{html.escape(str(e)[:500])}</code>",
+                custom_emoji_text("❌ Could not fetch available YouTube formats.\n\n"
+                f"<b>Reason:</b> <code>{html.escape(str(e)[:500])}</code>"),
                 parse_mode="html",
             )
 

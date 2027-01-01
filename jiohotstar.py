@@ -1,3 +1,41 @@
+
+
+# Telegram custom animated emoji support for HTML-formatted messages.
+import re
+_CUSTOM_EMOJI_IDS = {
+    '🛡': '5197288647275071607',
+    '✅': '5895231943955451762',
+    '❌': '5465665476971471368',
+    '🚫': '5872829476143894491',
+    '⚡️': '5431449001532594346',
+    '⌛': '5386367538735104399',
+    '🔴': '5852753450382659113',
+    '🔍': '5231012545799666522',
+    '⛔️': '5370675038200541160',
+    '#⃣': '5800835941543186089',
+    '🔖': '5222444124698853913',
+    '📢': '5771695636411847302',
+    'ℹ️': '5334544901428229844',
+    '🎬': '5375464961822695044',
+    '🛜': '5839354140261619193',
+    '😊': '5402549639771596623',
+    '🔜': '5440621591387980068',
+    '🗃': '5967456680940671207',
+    '📥': '5443127283898405358',
+    '📤': '5445355530111437729',
+    '📷': '5890744068203352126',
+    '⏱': '5382194935057372936',
+}
+_CUSTOM_EMOJI_PATTERN = re.compile("|".join(re.escape(item) for item in sorted(_CUSTOM_EMOJI_IDS, key=len, reverse=True)))
+
+def custom_emoji_text(value):
+    if not isinstance(value, str):
+        return value
+    return _CUSTOM_EMOJI_PATTERN.sub(
+        lambda match: f'<tg-emoji emoji-id="{_CUSTOM_EMOJI_IDS[match.group(0)]}">{match.group(0)}</tg-emoji>',
+        value,
+    )
+
 import asyncio
 import html
 import logging
@@ -428,7 +466,7 @@ def get_progress_hook(client, message, user_id, title="Downloading"):
                 try:
                     asyncio.run_coroutine_threadsafe(
                         message.edit_text(
-                            text,
+                            custom_emoji_text(text),
                             reply_markup=cancel_keyboard,
                             parse_mode=ParseMode.HTML,
                         ),
@@ -488,7 +526,7 @@ def get_upload_progress_hook(client, message, user_id, title="Uploading to Teleg
             try:
                 asyncio.run_coroutine_threadsafe(
                     message.edit_text(
-                        text,
+                        custom_emoji_text(text),
                         reply_markup=cancel_keyboard,
                         parse_mode=ParseMode.HTML,
                     ),
@@ -671,7 +709,7 @@ def register_jiohotstar_handlers(
             user_label = await _get_user_display_name(client, target_id)
 
             await message.reply_text(
-                f"✅ Successfully added user <code>{target_id}</code> to JioHotstar Premium access for <b>{days} {day_word}</b>.",
+                custom_emoji_text(f"✅ Successfully added user <code>{target_id}</code> to JioHotstar Premium access for <b>{days} {day_word}</b>."),
                 parse_mode=ParseMode.HTML,
             )
 
@@ -688,12 +726,12 @@ def register_jiohotstar_handlers(
 
             try:
                 dm_text = f"🎉 <b>JioHotstar Premium Activated!</b>\n\n{premium_card}"
-                await client.send_message(target_id, dm_text, parse_mode=ParseMode.HTML)
+                await client.send_message(custom_emoji_text(target_id), dm_text, parse_mode=ParseMode.HTML)
             except Exception:
                 logger.warning("JioHotstar: could not send DM to user %s", target_id)
 
             try:
-                await client.send_message(target_log_channel, premium_card, parse_mode=ParseMode.HTML)
+                await client.send_message(custom_emoji_text(target_log_channel), premium_card, parse_mode=ParseMode.HTML)
             except Exception:
                 logger.exception("JioHotstar: failed to send #Added_Premium log")
         except ValueError:
@@ -716,7 +754,7 @@ def register_jiohotstar_handlers(
             user_label = await _get_user_display_name(client, target_id)
 
             await message.reply_text(
-                f"✅ Successfully removed user <code>{target_id}</code> from JioHotstar Premium access.",
+                custom_emoji_text(f"✅ Successfully removed user <code>{target_id}</code> from JioHotstar Premium access."),
                 parse_mode=ParseMode.HTML,
             )
 
@@ -730,12 +768,12 @@ def register_jiohotstar_handlers(
 
             try:
                 dm_text = f"⚠️ <b>JioHotstar Premium Removed!</b>\n\n{removed_card}"
-                await client.send_message(target_id, dm_text, parse_mode=ParseMode.HTML)
+                await client.send_message(custom_emoji_text(target_id), dm_text, parse_mode=ParseMode.HTML)
             except Exception:
                 logger.warning("JioHotstar: could not send DM to user %s", target_id)
 
             try:
-                await client.send_message(target_log_channel, removed_card, parse_mode=ParseMode.HTML)
+                await client.send_message(custom_emoji_text(target_log_channel), removed_card, parse_mode=ParseMode.HTML)
             except Exception:
                 logger.exception("JioHotstar: failed to send #Removed_Premium log")
         except ValueError:
@@ -857,7 +895,7 @@ def register_jiohotstar_handlers(
                 try:
                     if log_channel_id:
                         await client.send_message(
-                            log_channel_id,
+                            custom_emoji_text(log_channel_id),
                             f"🔗 <b>JioHotstar Link Submitted</b>\n👤 {html.escape(message.from_user.first_name or 'User')} "
                             f"(<code>{user_id}</code>)\n{html.escape(url)}",
                             parse_mode=ParseMode.HTML,
@@ -896,7 +934,7 @@ def register_jiohotstar_handlers(
                     try:
                         await message.reply_photo(
                             photo=thumbnail_url,
-                            caption=caption_text,
+                            caption=custom_emoji_text(caption_text),
                             reply_markup=keyboard_markup,
                             parse_mode=ParseMode.HTML,
                         )
@@ -906,7 +944,7 @@ def register_jiohotstar_handlers(
                         pass
 
                 await status_msg.edit_text(
-                    caption_text,
+                    custom_emoji_text(caption_text),
                     reply_markup=keyboard_markup,
                     parse_mode=ParseMode.HTML,
                 )
@@ -914,7 +952,7 @@ def register_jiohotstar_handlers(
             except Exception as e:
                 logger.exception("Info extraction error: %s", e)
                 await status_msg.edit_text(
-                    f"❌ Could not fetch video info.\n\nReason: <code>{html.escape(clean_ansi(e)[:500])}</code>",
+                    custom_emoji_text(f"❌ Could not fetch video info.\n\nReason: <code>{html.escape(clean_ansi(e)[:500])}</code>"),
                     parse_mode=ParseMode.HTML,
                 )
         else:
@@ -1132,7 +1170,7 @@ def register_jiohotstar_handlers(
                     chat_id=callback_query.message.chat.id,
                     audio=filename,
                     title=os.path.basename(filename),
-                    caption=f"🎵 <b>{html.escape(os.path.basename(filename))}</b>\n🎧 Format: <b>MP3</b>",
+                    caption=custom_emoji_text(f"🎵 <b>{html.escape(os.path.basename(filename))}</b>\n🎧 Format: <b>MP3</b>"),
                     parse_mode=ParseMode.HTML,
                     progress=get_upload_progress_hook(
                         client, status_msg, user_id, "Uploading MP3 to Telegram"
@@ -1147,7 +1185,7 @@ def register_jiohotstar_handlers(
                 if log_channel_id:
                     size = os.path.getsize(filename) if filename and os.path.isfile(filename) else 0
                     await client.send_message(
-                        log_channel_id,
+                        custom_emoji_text(log_channel_id),
                         "📥 <b>New Download Completed!</b>\n\n"
                         f"👤 <b>User:</b> {html.escape(callback_query.from_user.first_name or 'User')} (<code>{user_id}</code>)\n"
                         f"🔗 <b>URL:</b> {html.escape(url)}\n"
@@ -1163,7 +1201,7 @@ def register_jiohotstar_handlers(
             try:
                 if log_channel_id:
                     await client.send_message(
-                        log_channel_id,
+                        custom_emoji_text(log_channel_id),
                         "⚠️ <b>JioHotstar MP3 Download Failed / Error Occurred!</b>\n\n"
                         f"👤 <b>User:</b> {html.escape(callback_query.from_user.first_name or 'User')} (<code>{user_id}</code>)\n"
                         f"🔗 <b>URL:</b> {html.escape(str(url or 'N/A'))}\n"
@@ -1174,7 +1212,7 @@ def register_jiohotstar_handlers(
             except Exception:
                 logger.exception("JioHotstar MP3: failed to send failure log")
             await status_msg.edit_text(
-                f"❌ MP3 download failed: {html.escape(clean_ansi(exc)[:700])}",
+                custom_emoji_text(f"❌ MP3 download failed: {html.escape(clean_ansi(exc)[:700])}"),
                 parse_mode=ParseMode.HTML,
             )
         finally:
@@ -1300,7 +1338,7 @@ def register_jiohotstar_handlers(
                 try:
                     asyncio.run_coroutine_threadsafe(
                         status_msg.edit_text(
-                            "\n".join(lines), reply_markup=cancel_keyboard, parse_mode=ParseMode.HTML
+                            custom_emoji_text("\n".join(lines)), reply_markup=cancel_keyboard, parse_mode=ParseMode.HTML
                         ),
                         client.loop,
                     )
@@ -1450,10 +1488,10 @@ def register_jiohotstar_handlers(
                     duration=duration,
                     thumb=thumb_path,
                     caption=(
-                        f"📹 <b>{html.escape(file_name)}</b>\n"
+                        custom_emoji_text(f"📹 <b>{html.escape(file_name)}</b>\n"
                         f"🎯 Quality: <b>{quality}p</b> | 🔊 Audio: <b>{langs_str}</b> | 📁 Format: <b>{ext_label}</b>\n\n"
                         f"&gt; <b>Powered by Anujith &amp; Vishnu❤️</b>\n"
-                        f"&gt; <b>@Allu_Otts</b>"
+                        f"&gt; <b>@Allu_Otts</b>")
                     ),
                     parse_mode=ParseMode.HTML,
                     progress=get_upload_progress_hook(
@@ -1469,7 +1507,7 @@ def register_jiohotstar_handlers(
                 if log_channel_id:
                     size = os.path.getsize(filename) if filename and os.path.isfile(filename) else 0
                     await client.send_message(
-                        log_channel_id,
+                        custom_emoji_text(log_channel_id),
                         "📥 <b>New Download Completed!</b>\n\n"
                         f"👤 <b>User:</b> {html.escape(callback_query.from_user.first_name or 'User')} (<code>{user_id}</code>)\n"
                         f"🔗 <b>URL:</b> {html.escape(url)}\n"
@@ -1492,7 +1530,7 @@ def register_jiohotstar_handlers(
             try:
                 if log_channel_id:
                     await client.send_message(
-                        log_channel_id,
+                        custom_emoji_text(log_channel_id),
                         f"⚠️ <b>{error_title}</b>\n\n"
                         f"👤 <b>User:</b> {html.escape(callback_query.from_user.first_name or 'User')} "
                         f"(<code>{user_id}</code>)\n"
@@ -1691,7 +1729,7 @@ def register_jiohotstar_handlers(
                     file_name=file_name,
                     duration=duration,
                     thumb=thumb_path,
-                    caption=caption,
+                    caption=custom_emoji_text(caption),
                     parse_mode=ParseMode.HTML,
                     progress=get_upload_progress_hook(
                         client, status_msg, user_id, "Uploading Video to Telegram"
@@ -1706,7 +1744,7 @@ def register_jiohotstar_handlers(
                 if log_channel_id:
                     file_size = os.path.getsize(filename) if filename and os.path.isfile(filename) else 0
                     await client.send_message(
-                        log_channel_id,
+                        custom_emoji_text(log_channel_id),
                         "📥 <b>New Download Completed!</b>\n\n"
                         f"👤 <b>User:</b> {html.escape(callback_query.from_user.first_name or 'User')} "
                         f"(<code>{user_id}</code>)\n"
@@ -1732,7 +1770,7 @@ def register_jiohotstar_handlers(
             try:
                 if log_channel_id:
                     await client.send_message(
-                        log_channel_id,
+                        custom_emoji_text(log_channel_id),
                         f"⚠️ <b>{error_title}</b>\n\n"
                         f"👤 <b>User:</b> {html.escape(callback_query.from_user.first_name or 'User')} "
                         f"(<code>{user_id}</code>)\n"

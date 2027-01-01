@@ -1,3 +1,41 @@
+
+
+# Telegram custom animated emoji support for HTML-formatted messages.
+import re
+_CUSTOM_EMOJI_IDS = {
+    '🛡': '5197288647275071607',
+    '✅': '5895231943955451762',
+    '❌': '5465665476971471368',
+    '🚫': '5872829476143894491',
+    '⚡️': '5431449001532594346',
+    '⌛': '5386367538735104399',
+    '🔴': '5852753450382659113',
+    '🔍': '5231012545799666522',
+    '⛔️': '5370675038200541160',
+    '#⃣': '5800835941543186089',
+    '🔖': '5222444124698853913',
+    '📢': '5771695636411847302',
+    'ℹ️': '5334544901428229844',
+    '🎬': '5375464961822695044',
+    '🛜': '5839354140261619193',
+    '😊': '5402549639771596623',
+    '🔜': '5440621591387980068',
+    '🗃': '5967456680940671207',
+    '📥': '5443127283898405358',
+    '📤': '5445355530111437729',
+    '📷': '5890744068203352126',
+    '⏱': '5382194935057372936',
+}
+_CUSTOM_EMOJI_PATTERN = re.compile("|".join(re.escape(item) for item in sorted(_CUSTOM_EMOJI_IDS, key=len, reverse=True)))
+
+def custom_emoji_text(value):
+    if not isinstance(value, str):
+        return value
+    return _CUSTOM_EMOJI_PATTERN.sub(
+        lambda match: f'<tg-emoji emoji-id="{_CUSTOM_EMOJI_IDS[match.group(0)]}">{match.group(0)}</tg-emoji>',
+        value,
+    )
+
 import asyncio
 import glob
 import html
@@ -617,13 +655,13 @@ def register_netflix_handlers(
                 "selected_langs": {available_langs[0]} if available_langs else set(),
             }
             await status_msg.edit_text(
-                f"🎬 <b>{html.escape(norm_title)}</b>\n\n👇 <b>Select quality:</b>",
+                custom_emoji_text(f"🎬 <b>{html.escape(norm_title)}</b>\n\n👇 <b>Select quality:</b>"),
                 reply_markup=_build_quality_keyboard(),
                 parse_mode=ParseMode.HTML,
             )
         except Exception as exc:
             await status_msg.edit_text(
-                f"❌ Could not fetch Netflix info: <code>{html.escape(clean_ansi(exc)[:500])}</code>",
+                custom_emoji_text(f"❌ Could not fetch Netflix info: <code>{html.escape(clean_ansi(exc)[:500])}</code>"),
                 parse_mode=ParseMode.HTML,
             )
 
@@ -643,7 +681,7 @@ def register_netflix_handlers(
             data["selected_langs"] = {available_langs[0]}
 
         await callback_query.message.edit_text(
-            _build_language_prompt_text(available_langs, lang_tags),
+            custom_emoji_text(_build_language_prompt_text(available_langs, lang_tags)),
             reply_markup=_build_language_keyboard(available_langs, data["selected_langs"], lang_tags),
             parse_mode=ParseMode.HTML,
         )
@@ -657,7 +695,7 @@ def register_netflix_handlers(
             await callback_query.answer("❌ Link expired. Send the Netflix URL again.", show_alert=True)
             return
         await callback_query.message.edit_text(
-            f"🎬 <b>{html.escape(data['title'])}</b>\n\n👇 <b>Select quality:</b>",
+            custom_emoji_text(f"🎬 <b>{html.escape(data['title'])}</b>\n\n👇 <b>Select quality:</b>"),
             reply_markup=_build_quality_keyboard(),
             parse_mode=ParseMode.HTML,
         )
@@ -682,7 +720,7 @@ def register_netflix_handlers(
         lang_tags = data.get("lang_tags") or {}
 
         await callback_query.message.edit_text(
-            _build_language_prompt_text(available_langs, lang_tags),
+            custom_emoji_text(_build_language_prompt_text(available_langs, lang_tags)),
             reply_markup=_build_language_keyboard(available_langs, selected, lang_tags),
             parse_mode=ParseMode.HTML,
         )
@@ -739,8 +777,8 @@ def register_netflix_handlers(
         status_msg = await client.send_message(
             chat_id=callback_query.message.chat.id,
             text=(
-                f"⏳ Downloading Netflix ({html.escape(str(quality))}) "
-                f"[{html.escape(lang_summary)}]..."
+                custom_emoji_text(f"⏳ Downloading Netflix ({html.escape(str(quality))}) "
+                f"[{html.escape(lang_summary)}]...")
             ),
             reply_markup=cancel_keyboard,
             parse_mode=ParseMode.HTML,
@@ -812,7 +850,7 @@ def register_netflix_handlers(
 
             _raise_if_netflix_cancelled(user_id)
             await status_msg.edit_text(
-                f"⬆️ Uploading to Telegram ({format_size(size_bytes)})...",
+                custom_emoji_text(f"⬆️ Uploading to Telegram ({format_size(size_bytes)})..."),
                 reply_markup=cancel_keyboard,
                 parse_mode=ParseMode.HTML,
             )
@@ -855,7 +893,7 @@ def register_netflix_handlers(
                     await status_msg.edit_text("🛑 <b>Netflix task cancelled.</b> Download/upload stopped.")
                 else:
                     await status_msg.edit_text(
-                        f"❌ Netflix download failed: <code>{html.escape(clean_ansi(exc)[:600])}</code>",
+                        custom_emoji_text(f"❌ Netflix download failed: <code>{html.escape(clean_ansi(exc)[:600])}</code>"),
                         parse_mode=ParseMode.HTML,
                     )
             except Exception:
