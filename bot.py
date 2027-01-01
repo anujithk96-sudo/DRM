@@ -32,7 +32,7 @@ def custom_emoji_text(value):
     if not isinstance(value, str):
         return value
     return _CUSTOM_EMOJI_PATTERN.sub(
-        lambda match: f'<tg-emoji emoji-id="{_CUSTOM_EMOJI_IDS[match.group(0)]}">{match.group(0)}</tg-emoji>',
+        lambda match: f'<emoji id={_CUSTOM_EMOJI_IDS[match.group(0)]}>{match.group(0)}</emoji>',
         value,
     )
 
@@ -589,7 +589,7 @@ async def log_download_completed(client, user_id, user_name, url, file_path, qua
             f"📦 <b>Size:</b> {human_bytes(size)}\n"
             f"🎬 <b>Quality:</b> {html.escape(str(quality or 'N/A'))}"
         )
-        await client.send_message(custom_emoji_text(LOG_CHANNEL_ID), message, parse_mode="html", disable_web_page_preview=True)
+        await client.send_message(LOG_CHANNEL_ID, message, parse_mode="html", disable_web_page_preview=True)
     except Exception:
         logging.exception("Could not send download-completed log")
 
@@ -604,7 +604,7 @@ async def log_download_error(client, user_id, user_name, url, error, service="Do
             f"🔗 <b>URL:</b> {html.escape(str(url or 'N/A'))}\n"
             f"❗ <b>Error Details:</b> <code>{html.escape(str(error)[:2500])}</code>"
         )
-        await client.send_message(custom_emoji_text(LOG_CHANNEL_ID), message, parse_mode="html", disable_web_page_preview=True)
+        await client.send_message(LOG_CHANNEL_ID, message, parse_mode="html", disable_web_page_preview=True)
     except Exception:
         logging.exception("Could not send download-error log")
 
@@ -1722,7 +1722,7 @@ async def leech_command_handler(client: Client, message: Message):
     # Record submitted links in the configured log channel.
     try:
         await client.send_message(
-            custom_emoji_text(LOG_CHANNEL_ID),
+            LOG_CHANNEL_ID,
             f"🔗 <b>Leech Link Submitted</b>\\n👤 {html.escape(message.from_user.first_name or 'User')} "
             f"(<code>{user_id}</code>)\\n{html.escape(query_content)}",
             parse_mode="html",

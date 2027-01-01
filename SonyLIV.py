@@ -32,7 +32,7 @@ def custom_emoji_text(value):
     if not isinstance(value, str):
         return value
     return _CUSTOM_EMOJI_PATTERN.sub(
-        lambda match: f'<tg-emoji emoji-id="{_CUSTOM_EMOJI_IDS[match.group(0)]}">{match.group(0)}</tg-emoji>',
+        lambda match: f'<emoji id={_CUSTOM_EMOJI_IDS[match.group(0)]}>{match.group(0)}</emoji>',
         value,
     )
 
