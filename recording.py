@@ -39,70 +39,8 @@ CHANNELS_PER_PAGE = 8
 THUMB_SEEK_SECONDS = int(os.environ.get("THUMB_SEEK_SECONDS", "5"))
 FORCE_SUB_CHANNEL = os.environ.get("FORCE_SUB_CHANNEL", "Allu_Otts").lstrip("@").strip()
 
-CUSTOM_EMOJI_IDS = {
-    "lock": "5197288647275071607",
-    "heart": "6147539230823292517",
-    "check": "5895231943955451762",
-    "ban": "5240241223632954241",
-    "ban_alt": "5872829476143894491",
-    "cross": "5465665476971471368",
-    "bolt": "5431449001532594346",
-    "hourglass": "5386367538735104399",
-    "rec_live": "5852753450382659113",
-    "rec_start": "5852753450382659113",
-    "search": "5231012545799666522",
-    "stop": "5370675038200541160",
-    "folder": "5800835941543186089",
-    "books": "5222444124698853913",
-    "megaphone": "5771695636411847302",
-    "info": "5334544901428229844",
-    "movie": "5375464961822695044",
-    "tv": "5839354140261619193",
-    "smile": "5402549639771596623",
-    "soon": "5440621591387980068",
-    "box": "5967456680940671207",
-    "inbox": "5443127283898405358",
-    "outbox": "5445355530111437729",
-    "camera": "5890744068203352126",
-    "timer": "5382194935057372936",
-}
-
-
-def _tg_emoji(key: str, fallback: str) -> str:
-    emoji_id = CUSTOM_EMOJI_IDS.get(key)
-    if emoji_id:
-        return f'<tg-emoji emoji-id="{emoji_id}">{fallback}</tg-emoji>'
-    return fallback
-
-
-E_LOCK = _tg_emoji("lock", "🛡")
-E_HEART = _tg_emoji("heart", "❤️")
-E_CHECK = _tg_emoji("check", "✅")
-E_BAN = _tg_emoji("ban", "🚫")
-E_BAN_ALT = _tg_emoji("ban_alt", "🚫")
-E_CROSS = _tg_emoji("cross", "❌")
-E_BOLT = _tg_emoji("bolt", "⚡️")
-E_HOURGLASS = _tg_emoji("hourglass", "⌛")
-E_REC_START = _tg_emoji("rec_start", "🔴")
-E_REC_LIVE = _tg_emoji("rec_live", "🔴")
-E_SEARCH = _tg_emoji("search", "🔍")
-E_STOP = _tg_emoji("stop", "⛔️")
-E_FOLDER = _tg_emoji("folder", "#⃣")
-E_BOOKS = _tg_emoji("books", "🔖")
-E_MEGAPHONE = _tg_emoji("megaphone", "📢")
-E_INFO = _tg_emoji("info", "ℹ️")
-E_MOVIE = _tg_emoji("movie", "🎬")
-E_TV = _tg_emoji("tv", "🛜")
-E_SMILE = _tg_emoji("smile", "😊")
-E_SOON = _tg_emoji("soon", "🔜")
-E_BOX = _tg_emoji("box", "🗃")
-E_INBOX = _tg_emoji("inbox", "📥")
-E_OUTBOX = _tg_emoji("outbox", "📤")
-E_CAMERA = _tg_emoji("camera", "📷")
-E_TIMER = _tg_emoji("timer", "⏱")
-
 NO_SUB_MESSAGE = (
-    f"{E_LOCK} You haven't subscribed yet.\n\n"
+    '<tg-emoji emoji-id="5197288647275071607">🛡</tg-emoji> You haven\'t subscribed yet.\n\n'
     "Check /plan and contact the owner to get a subscription."
 )
 
@@ -233,8 +171,9 @@ def _default_human_bytes(num_bytes: int) -> str:
 
 
 def _normalize_footer_html(footer_text: str) -> str:
+    heart = '<tg-emoji emoji-id="6147539230823292517">❤️</tg-emoji>'
     default_footer = (
-        f"\n\n<b>Powered by Anujith &amp; Vishnu</b> {E_HEART}\n"
+        f"\n\n<b>Powered by Anujith &amp; Vishnu</b> {heart}\n"
         "@Allu_Otts"
     )
     if not footer_text:
@@ -242,7 +181,7 @@ def _normalize_footer_html(footer_text: str) -> str:
     cleaned = re.sub(r"</?blockquote[^>]*>", "", footer_text, flags=re.I)
     cleaned = re.sub(r"(?m)^\s*>\s*", "", cleaned)
     cleaned = re.sub(r"\*\*(.*?)\*\*", r"<b>\1</b>", cleaned)
-    cleaned = cleaned.replace("❤️", E_HEART)
+    cleaned = cleaned.replace("❤️", heart)
     cleaned = re.sub(r"&(?!amp;|lt;|gt;|quot;|#\d+;|#x[0-9a-fA-F]+;)", "&amp;", cleaned)
     cleaned = cleaned.strip()
     if not cleaned or cleaned == "@Allu_Otts":
@@ -267,11 +206,12 @@ def _build_video_caption(
     )
     footer = _normalize_footer_html(footer_text)
     return (
-        f"{E_MOVIE} Title: {html.escape(title_line)}\n\n"
-        f"{E_TV} Channel Name {E_SMILE} {html.escape(channel_name)}\n"
+        f'<tg-emoji emoji-id="5375464961822695044">🎬</tg-emoji> Title: {html.escape(title_line)}\n\n'
+        f'<tg-emoji emoji-id="5839354140261619193">🛜</tg-emoji> Channel Name '
+        f'<tg-emoji emoji-id="5402549639771596623">😊</tg-emoji> {html.escape(channel_name)}\n'
         f"🆔 Channel ID: <code>{html.escape(str(channel_id))}</code>\n"
         f"🕒 Time: {html.escape(duration_text)}\n"
-        f"{E_BOX} Size: <code>{html.escape(size_text)}</code>"
+        f'<tg-emoji emoji-id="5967456680940671207">🗃</tg-emoji> Size: <code>{html.escape(size_text)}</code>'
         f"{footer}"
     )
 
@@ -574,10 +514,7 @@ def register_recording_handlers(app, bot_globals):
     generate_thumbnail = bot_globals["generate_thumbnail"]
     user_thumbnails = bot_globals.get("USER_THUMBNAILS", {})
     human_bytes = bot_globals.get("human_bytes", _default_human_bytes)
-    footer = bot_globals.get(
-        "get_branding_footer",
-        lambda: f"\n\n<b>Powered by Anujith &amp; Vishnu</b> {E_HEART}\n@Allu_Otts",
-    )
+    footer = bot_globals.get("get_branding_footer", _normalize_footer_html)
     is_user_subscribed = bot_globals.get("is_user_in_force_sub_channel")
 
     def is_admin(uid: int) -> bool:
@@ -651,7 +588,10 @@ def register_recording_handlers(app, bot_globals):
         if is_admin(uid):
             return True
         if uid in banned_users:
-            await message.reply_text(f"{E_BAN} You are not allowed to use this bot.", parse_mode=ParseMode.HTML)
+            await message.reply_text(
+                '<tg-emoji emoji-id="5240241223632954241">🚫</tg-emoji> You are not allowed to use this bot.',
+                parse_mode=ParseMode.HTML,
+            )
             return False
         if callable(is_user_subscribed) and FORCE_SUB_CHANNEL:
             try:
@@ -660,11 +600,14 @@ def register_recording_handlers(app, bot_globals):
                 ok = True
             if not ok:
                 await message.reply_text(
-                    f"{E_LOCK} <b>Join Our Channel First!</b>\n\n"
+                    f'<tg-emoji emoji-id="5197288647275071607">🛡</tg-emoji> <b>Join Our Channel First!</b>\n\n'
                     f"You must join @{html.escape(FORCE_SUB_CHANNEL)} to use this bot.",
                     parse_mode=ParseMode.HTML,
                     reply_markup=InlineKeyboardMarkup(
-                        [[InlineKeyboardButton(f"{E_MEGAPHONE} Update Channel", url=f"https://t.me/{FORCE_SUB_CHANNEL}")]]
+                        [[InlineKeyboardButton(
+                            "📢 Update Channel",
+                            url=f"https://t.me/{FORCE_SUB_CHANNEL}",
+                        )]]
                     ),
                 )
                 return False
@@ -688,12 +631,15 @@ def register_recording_handlers(app, bot_globals):
         active_tasks = bot_globals.get("ACTIVE_TASKS", {})
         if not is_admin(user_id) and active_tasks.get(user_id, 0) >= max_tasks:
             await message.reply_text(
-                f"{E_HOURGLASS} Task limit reached! You can run at most {max_tasks} recording tasks at once.",
+                f'<tg-emoji emoji-id="5386367538735104399">⌛</tg-emoji> Task limit reached! You can run at most {max_tasks} recording tasks at once.',
                 parse_mode=ParseMode.HTML,
             )
             return
         if not shutil.which("ffmpeg"):
-            await message.reply_text(f"{E_CROSS} FFmpeg is not installed on the server.", parse_mode=ParseMode.HTML)
+            await message.reply_text(
+                '<tg-emoji emoji-id="5465665476971471368">❌</tg-emoji> FFmpeg is not installed on the server.',
+                parse_mode=ParseMode.HTML,
+            )
             return
 
         task_id = secrets.token_hex(4)
@@ -724,11 +670,11 @@ def register_recording_handlers(app, bot_globals):
 
         try:
             status = await message.reply_text(
-                f"{E_REC_START} <b>Recording Starting...</b>\n"
-                f"{E_MOVIE} Title: <code>{html.escape(title)}</code>\n"
-                f"{E_TV} Channel: <code>{html.escape(channel_name)}</code> (<code>{html.escape(str(channel_id))}</code>)\n"
-                f"{E_TIMER} Duration: <code>{_format_duration(seconds)}</code>\n\n"
-                f"{E_SOON} Connecting to stream...",
+                f'<tg-emoji emoji-id="5852753450382659113">🔴</tg-emoji> <b>Recording Starting...</b>\n'
+                f'<tg-emoji emoji-id="5375464961822695044">🎬</tg-emoji> Title: <code>{html.escape(title)}</code>\n'
+                f'<tg-emoji emoji-id="5839354140261619193">🛜</tg-emoji> Channel: <code>{html.escape(channel_name)}</code> (<code>{html.escape(str(channel_id))}</code>)\n'
+                f'<tg-emoji emoji-id="5382194935057372936">⏱</tg-emoji> Duration: <code>{_format_duration(seconds)}</code>\n\n'
+                f'<tg-emoji emoji-id="5440621591387980068">🔜</tg-emoji> Connecting to stream...',
                 parse_mode=ParseMode.HTML,
                 reply_markup=_cancel_keyboard(user_id, task_id),
             )
@@ -740,11 +686,11 @@ def register_recording_handlers(app, bot_globals):
             await _safe_edit_html(
                 client,
                 status,
-                f"{E_REC_LIVE} <b>Recording in progress...</b>\n"
-                f"{E_MOVIE} Title: <code>{html.escape(title)}</code>\n"
-                f"{E_TV} Channel: <code>{html.escape(channel_name)}</code> (<code>{html.escape(str(channel_id))}</code>)\n"
-                f"{E_TIMER} Target: <code>{_format_duration(seconds)}</code>\n\n"
-                f"{E_INBOX} Capturing the live stream. Please wait.",
+                f'<tg-emoji emoji-id="5852753450382659113">🔴</tg-emoji> <b>Recording in progress...</b>\n'
+                f'<tg-emoji emoji-id="5375464961822695044">🎬</tg-emoji> Title: <code>{html.escape(title)}</code>\n'
+                f'<tg-emoji emoji-id="5839354140261619193">🛜</tg-emoji> Channel: <code>{html.escape(channel_name)}</code> (<code>{html.escape(str(channel_id))}</code>)\n'
+                f'<tg-emoji emoji-id="5382194935057372936">⏱</tg-emoji> Target: <code>{_format_duration(seconds)}</code>\n\n'
+                f'<tg-emoji emoji-id="5443127283898405358">📥</tg-emoji> Capturing the live stream. Please wait.',
                 reply_markup=_cancel_keyboard(user_id, task_id),
             )
 
@@ -809,6 +755,7 @@ def register_recording_handlers(app, bot_globals):
 
                 part_size = os.path.getsize(part_path)
                 part_duration = max(1, recorded_duration // total_parts)
+                raw_footer = footer() if callable(footer) else ""
                 caption = _build_video_caption(
                     title=title,
                     channel_name=channel_name,
@@ -817,7 +764,7 @@ def register_recording_handlers(app, bot_globals):
                     size_text=human_bytes(part_size),
                     part_index=index if total_parts > 1 else None,
                     total_parts=total_parts if total_parts > 1 else None,
-                    footer_text=footer(),
+                    footer_text=raw_footer,
                 )
 
                 thumb_path = user_thumbnails.get(user_id)
@@ -847,11 +794,12 @@ def register_recording_handlers(app, bot_globals):
 
                     part_label = f" (Part {index}/{total_parts})" if total_parts > 1 else ""
                     text = (
-                        f"{E_OUTBOX} <b>Uploading{html.escape(part_label)}...</b>\n"
-                        f"{E_MOVIE} <code>{html.escape(title)}</code>\n"
+                        f'<tg-emoji emoji-id="5445355530111437729">📤</tg-emoji> <b>Uploading{html.escape(part_label)}...</b>\n'
+                        f'<tg-emoji emoji-id="5375464961822695044">🎬</tg-emoji> <code>{html.escape(title)}</code>\n'
                         f"<code>{bar}</code> <b>{pct:.1f}%</b>\n"
-                        f"{E_BOX} <code>{html.escape(human_bytes(current))}</code> / <code>{html.escape(human_bytes(total))}</code>\n"
-                        f"{E_BOLT} Speed: <code>{html.escape(human_bytes(int(speed)))}/s</code> | {E_HOURGLASS} ETA: <code>{_format_eta(eta)}</code>"
+                        f'<tg-emoji emoji-id="5967456680940671207">🗃</tg-emoji> <code>{html.escape(human_bytes(current))}</code> / <code>{html.escape(human_bytes(total))}</code>\n'
+                        f'<tg-emoji emoji-id="5431449001532594346">⚡️</tg-emoji> Speed: <code>{html.escape(human_bytes(int(speed)))}/s</code> | '
+                        f'<tg-emoji emoji-id="5386367538735104399">⌛</tg-emoji> ETA: <code>{_format_eta(eta)}</code>'
                     )
                     try:
                         await _safe_edit_html(
@@ -903,7 +851,10 @@ def register_recording_handlers(app, bot_globals):
                     except Exception:
                         pass
             else:
-                error_text = f"{E_CROSS} <b>Recording failed</b>\n\n<code>{html.escape(str(exc)[:900])}</code>"
+                error_text = (
+                    f'<tg-emoji emoji-id="5465665476971471368">❌</tg-emoji> <b>Recording failed</b>\n\n'
+                    f"<code>{html.escape(str(exc)[:900])}</code>"
+                )
                 if state["status_msg"]:
                     try:
                         await _safe_edit_html(client, state["status_msg"], error_text, reply_markup=None)
@@ -929,12 +880,12 @@ def register_recording_handlers(app, bot_globals):
         parts = (message.text or "").strip().split(maxsplit=3)
         if len(parts) < 4:
             await message.reply_text(
-                f"{E_CAMERA} M3U8 Recording\n\n"
+                '<tg-emoji emoji-id="5890744068203352126">📷</tg-emoji> M3U8 Recording\n\n'
                 "Usage:\n"
                 "/record URL DURATION TITLE\n\n"
                 "Example:\n"
                 "/record https://example.com/playlist.m3u8 00:00:10 test\n\n"
-                f"{E_TIMER} Duration format: HH:MM:SS\n"
+                '<tg-emoji emoji-id="5382194935057372936">⏱</tg-emoji> Duration format: HH:MM:SS\n'
                 "Maximum recording duration: 01:00:00",
                 parse_mode=ParseMode.HTML,
             )
@@ -943,13 +894,16 @@ def register_recording_handlers(app, bot_globals):
         url, duration_text, title = parts[1], parts[2], _safe_title(parts[3])
         parsed = urlparse(url)
         if parsed.scheme not in ("http", "https") or not parsed.hostname:
-            await message.reply_text(f"{E_CROSS} Please provide a valid public HTTP(S) M3U8/stream URL.", parse_mode=ParseMode.HTML)
+            await message.reply_text(
+                '<tg-emoji emoji-id="5465665476971471368">❌</tg-emoji> Please provide a valid public HTTP(S) M3U8/stream URL.',
+                parse_mode=ParseMode.HTML,
+            )
             return
         try:
             seconds = _parse_duration(duration_text, max_seconds=MAX_URL_RECORD_SECONDS)
         except ValueError:
             await message.reply_text(
-                f"{E_CROSS} Invalid duration. Use <code>HH:MM:SS</code>, for example <code>00:00:10</code> (max <code>01:00:00</code>).",
+                '<tg-emoji emoji-id="5465665476971471368">❌</tg-emoji> Invalid duration. Use <code>HH:MM:SS</code>, for example <code>00:00:10</code> (max <code>01:00:00</code>).',
                 parse_mode=ParseMode.HTML,
             )
             return
@@ -974,7 +928,7 @@ def register_recording_handlers(app, bot_globals):
         parts = (message.text or "").strip().split(maxsplit=3)
         if len(parts) < 4 or not parts[1].isdigit():
             await message.reply_text(
-                f"{E_CAMERA} Stream Recording\n\n"
+                '<tg-emoji emoji-id="5890744068203352126">📷</tg-emoji> Stream Recording\n\n'
                 "Usage:\n"
                 "/liverecord CHANNEL_ID HH:MM:SS Title\n"
                 "Examples:\n"
@@ -989,13 +943,16 @@ def register_recording_handlers(app, bot_globals):
         try:
             seconds = _parse_duration(duration_text, max_seconds=MAX_RECORD_SECONDS)
         except ValueError:
-            await message.reply_text(f"{E_CROSS} Invalid duration. Use <code>HH:MM:SS</code> (max <code>24:00:00</code>).", parse_mode=ParseMode.HTML)
+            await message.reply_text(
+                '<tg-emoji emoji-id="5465665476971471368">❌</tg-emoji> Invalid duration. Use <code>HH:MM:SS</code> (max <code>24:00:00</code>).',
+                parse_mode=ParseMode.HTML,
+            )
             return
 
         channel = _get_channel(channel_id)
         if not channel:
             await message.reply_text(
-                f"{E_CROSS} Channel ID <code>{channel_id}</code> not found. Use <code>/Channel_list NAME</code>.",
+                f'<tg-emoji emoji-id="5465665476971471368">❌</tg-emoji> Channel ID <code>{channel_id}</code> not found. Use <code>/Channel_list NAME</code>.',
                 parse_mode=ParseMode.HTML,
             )
             return
@@ -1016,7 +973,10 @@ def register_recording_handlers(app, bot_globals):
     async def add_playlist_cmd(client, message):
         user = message.from_user
         if not user or not is_admin(user.id):
-            await message.reply_text(f"{E_BAN} Only admins can import a playlist.", parse_mode=ParseMode.HTML)
+            await message.reply_text(
+                '<tg-emoji emoji-id="5240241223632954241">🚫</tg-emoji> Only admins can import a playlist.',
+                parse_mode=ParseMode.HTML,
+            )
             return
         args = (message.text or "").split(maxsplit=1)
         if len(args) < 2:
@@ -1024,9 +984,15 @@ def register_recording_handlers(app, bot_globals):
             return
         url = args[1].strip()
         if urlparse(url).scheme not in ("http", "https"):
-            await message.reply_text(f"{E_CROSS} Enter a valid HTTP/HTTPS M3U or M3U8 URL.", parse_mode=ParseMode.HTML)
+            await message.reply_text(
+                '<tg-emoji emoji-id="5465665476971471368">❌</tg-emoji> Enter a valid HTTP/HTTPS M3U or M3U8 URL.',
+                parse_mode=ParseMode.HTML,
+            )
             return
-        status = await message.reply_text(f"{E_SEARCH} Importing M3U/M3U8 channel list...", parse_mode=ParseMode.HTML)
+        status = await message.reply_text(
+            '<tg-emoji emoji-id="5231012545799666522">🔍</tg-emoji> Importing M3U/M3U8 channel list...',
+            parse_mode=ParseMode.HTML,
+        )
         try:
             content = await asyncio.to_thread(_fetch_playlist, url)
             channels = _parse_m3u(content, url)
@@ -1038,14 +1004,17 @@ def register_recording_handlers(app, bot_globals):
             await _safe_edit_html(
                 client,
                 status,
-                f"{E_CHECK} <b>Playlist imported</b>\n{E_BOOKS} <code>{html.escape(title)}</code>\n🆔 Playlist ID: <code>{playlist_id}</code>\n"
-                f"{E_TV} Channels: <code>{count}</code>\n\nUse <code>/Channel_list NAME</code> to search.",
+                f'<tg-emoji emoji-id="5895231943955451762">✅</tg-emoji> <b>Playlist imported</b>\n'
+                f'<tg-emoji emoji-id="5222444124698853913">🔖</tg-emoji> <code>{html.escape(title)}</code>\n'
+                f"🆔 Playlist ID: <code>{playlist_id}</code>\n"
+                f'<tg-emoji emoji-id="5839354140261619193">🛜</tg-emoji> Channels: <code>{count}</code>\n\n'
+                "Use <code>/Channel_list NAME</code> to search.",
             )
         except Exception as exc:
             await _safe_edit_html(
                 client,
                 status,
-                f"{E_CROSS} Import failed: <code>{html.escape(str(exc)[:300])}</code>",
+                f'<tg-emoji emoji-id="5465665476971471368">❌</tg-emoji> Import failed: <code>{html.escape(str(exc)[:300])}</code>',
             )
 
     @app.on_message(filters.command("Channel_list") & (filters.private | filters.group), group=1)
@@ -1055,7 +1024,7 @@ def register_recording_handlers(app, bot_globals):
         parts = (message.text or "").split(maxsplit=1)
         if len(parts) < 2 or not parts[1].strip():
             await message.reply_text(
-                f"{E_SEARCH} <b>Search channels and show IDs</b>\n\n"
+                '<tg-emoji emoji-id="5231012545799666522">🔍</tg-emoji> <b>Search channels and show IDs</b>\n\n'
                 "Usage: <code>/Channel_list NAME</code>\nExample: <code>/Channel_list Sun</code>",
                 parse_mode=ParseMode.HTML,
             )
@@ -1063,7 +1032,10 @@ def register_recording_handlers(app, bot_globals):
         query = parts[1].strip()
         rows = _search_channels(query)
         if not rows:
-            await message.reply_text(f"{E_SEARCH} No matching channels. Admin can import one with <code>/addplaylist URL</code>.", parse_mode=ParseMode.HTML)
+            await message.reply_text(
+                '<tg-emoji emoji-id="5231012545799666522">🔍</tg-emoji> No matching channels. Admin can import one with <code>/addplaylist URL</code>.',
+                parse_mode=ParseMode.HTML,
+            )
             return
 
         token = secrets.token_hex(4)
@@ -1075,7 +1047,8 @@ def register_recording_handlers(app, bot_globals):
         }
         total_pages = max(1, (len(rows) + CHANNELS_PER_PAGE - 1) // CHANNELS_PER_PAGE)
         await message.reply_text(
-            f"{E_SEARCH} Channels matching: <code>{html.escape(query)}</code>\n{E_TV} Found: <code>{len(rows)}</code>\n"
+            f'<tg-emoji emoji-id="5231012545799666522">🔍</tg-emoji> Channels matching: <code>{html.escape(query)}</code>\n'
+            f'<tg-emoji emoji-id="5839354140261619193">🛜</tg-emoji> Found: <code>{len(rows)}</code>\n'
             f"Page 1/{total_pages}\n\nSelect a channel below.",
             parse_mode=ParseMode.HTML,
             reply_markup=_channel_list_keyboard(token, rows, 0),
@@ -1085,7 +1058,10 @@ def register_recording_handlers(app, bot_globals):
     async def add_premium_cmd(client, message):
         user = message.from_user
         if not user or not is_admin(user.id):
-            await message.reply_text(f"{E_BAN} Only admins can use /addpremium.", parse_mode=ParseMode.HTML)
+            await message.reply_text(
+                '<tg-emoji emoji-id="5240241223632954241">🚫</tg-emoji> Only admins can use /addpremium.',
+                parse_mode=ParseMode.HTML,
+            )
             return
         parts = (message.text or "").split()
         if len(parts) != 3 or not parts[1].isdigit() or not parts[2].isdigit():
@@ -1094,13 +1070,19 @@ def register_recording_handlers(app, bot_globals):
         target_id, days = int(parts[1]), int(parts[2])
         expires_at = add_premium(target_id, days, user.id)
         exp_str = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(expires_at))
-        await message.reply_text(f"{E_CHECK} Premium added for <code>{target_id}</code> ({days} days).\nExpires: <code>{exp_str}</code>", parse_mode=ParseMode.HTML)
+        await message.reply_text(
+            f'<tg-emoji emoji-id="5895231943955451762">✅</tg-emoji> Premium added for <code>{target_id}</code> ({days} days).\nExpires: <code>{exp_str}</code>',
+            parse_mode=ParseMode.HTML,
+        )
 
     @app.on_message(filters.command("removepremium") & (filters.private | filters.group), group=1)
     async def remove_premium_cmd(client, message):
         user = message.from_user
         if not user or not is_admin(user.id):
-            await message.reply_text(f"{E_BAN} Only admins can use /removepremium.", parse_mode=ParseMode.HTML)
+            await message.reply_text(
+                '<tg-emoji emoji-id="5240241223632954241">🚫</tg-emoji> Only admins can use /removepremium.',
+                parse_mode=ParseMode.HTML,
+            )
             return
         parts = (message.text or "").split()
         if len(parts) != 2 or not parts[1].isdigit():
@@ -1108,7 +1090,9 @@ def register_recording_handlers(app, bot_globals):
             return
         removed = remove_premium(int(parts[1]))
         await message.reply_text(
-            f"{E_CHECK} Premium removed for <code>{parts[1]}</code>." if removed else f"{E_INFO} No active premium for <code>{parts[1]}</code>.",
+            f'<tg-emoji emoji-id="5895231943955451762">✅</tg-emoji> Premium removed for <code>{parts[1]}</code>.'
+            if removed
+            else f'<tg-emoji emoji-id="5334544901428229844">ℹ️</tg-emoji> No active premium for <code>{parts[1]}</code>.',
             parse_mode=ParseMode.HTML,
         )
 
@@ -1116,20 +1100,29 @@ def register_recording_handlers(app, bot_globals):
     async def add_rec_premium_cmd(client, message):
         user = message.from_user
         if not user or not is_admin(user.id):
-            await message.reply_text(f"{E_BAN} Only admins can use /addrecpremium.", parse_mode=ParseMode.HTML)
+            await message.reply_text(
+                '<tg-emoji emoji-id="5240241223632954241">🚫</tg-emoji> Only admins can use /addrecpremium.',
+                parse_mode=ParseMode.HTML,
+            )
             return
         parts = (message.text or "").split()
         if len(parts) != 2 or not parts[1].isdigit():
             await message.reply_text("Usage: <code>/addrecpremium USER_ID</code>", parse_mode=ParseMode.HTML)
             return
         add_rec_premium(int(parts[1]), user.id)
-        await message.reply_text(f"{E_CHECK} Recording access granted to <code>{parts[1]}</code>.", parse_mode=ParseMode.HTML)
+        await message.reply_text(
+            f'<tg-emoji emoji-id="5895231943955451762">✅</tg-emoji> Recording access granted to <code>{parts[1]}</code>.',
+            parse_mode=ParseMode.HTML,
+        )
 
     @app.on_message(filters.command("removerecpremium") & (filters.private | filters.group), group=1)
     async def remove_rec_premium_cmd(client, message):
         user = message.from_user
         if not user or not is_admin(user.id):
-            await message.reply_text(f"{E_BAN} Only admins can use /removerecpremium.", parse_mode=ParseMode.HTML)
+            await message.reply_text(
+                '<tg-emoji emoji-id="5240241223632954241">🚫</tg-emoji> Only admins can use /removerecpremium.',
+                parse_mode=ParseMode.HTML,
+            )
             return
         parts = (message.text or "").split()
         if len(parts) != 2 or not parts[1].isdigit():
@@ -1137,9 +1130,9 @@ def register_recording_handlers(app, bot_globals):
             return
         removed = remove_rec_premium(int(parts[1]))
         await message.reply_text(
-            f"{E_CHECK} Recording access removed from <code>{parts[1]}</code>."
+            f'<tg-emoji emoji-id="5895231943955451762">✅</tg-emoji> Recording access removed from <code>{parts[1]}</code>.'
             if removed
-            else f"{E_INFO} No recording access entry for <code>{parts[1]}</code>.",
+            else f'<tg-emoji emoji-id="5334544901428229844">ℹ️</tg-emoji> No recording access entry for <code>{parts[1]}</code>.',
             parse_mode=ParseMode.HTML,
         )
 
@@ -1171,7 +1164,12 @@ def register_recording_handlers(app, bot_globals):
             await callback_query.message.delete()
         except Exception:
             try:
-                await _safe_edit_html(client, callback_query.message, f"{E_STOP} <b>Cancelled!</b>", reply_markup=None)
+                await _safe_edit_html(
+                    client,
+                    callback_query.message,
+                    '<tg-emoji emoji-id="5370675038200541160">⛔️</tg-emoji> <b>Cancelled!</b>',
+                    reply_markup=None,
+                )
             except Exception:
                 pass
         await callback_query.answer("🛑 Task cancelled!", show_alert=False)
@@ -1207,7 +1205,8 @@ def register_recording_handlers(app, bot_globals):
             await _safe_edit_html(
                 client,
                 callback_query.message,
-                f"{E_SEARCH} Channels matching: <code>{html.escape(session['query'])}</code>\n{E_TV} Found: <code>{len(rows)}</code>\n"
+                f'<tg-emoji emoji-id="5231012545799666522">🔍</tg-emoji> Channels matching: <code>{html.escape(session["query"])}</code>\n'
+                f'<tg-emoji emoji-id="5839354140261619193">🛜</tg-emoji> Found: <code>{len(rows)}</code>\n'
                 f"Page {page + 1}/{total_pages}\n\nSelect a channel below.",
                 reply_markup=_channel_list_keyboard(token, rows, page),
             )
@@ -1224,8 +1223,10 @@ def register_recording_handlers(app, bot_globals):
             await _safe_edit_html(
                 client,
                 callback_query.message,
-                f"{E_CHECK} <b>Selected channel</b>\n{E_TV} <code>{html.escape(selected['name'])}</code>\n🆔 <code>{channel_id}</code>\n"
-                f"{E_FOLDER} <code>{html.escape(selected['group_title'] or selected['playlist_title'])}</code>\n\n"
+                f'<tg-emoji emoji-id="5895231943955451762">✅</tg-emoji> <b>Selected channel</b>\n'
+                f'<tg-emoji emoji-id="5839354140261619193">🛜</tg-emoji> <code>{html.escape(selected["name"])}</code>\n'
+                f"🆔 <code>{channel_id}</code>\n"
+                f'<tg-emoji emoji-id="5800835941543186089">#⃣</tg-emoji> <code>{html.escape(selected["group_title"] or selected["playlist_title"])}</code>\n\n'
                 f"To record, send:\n<code>/liverecord {channel_id} 00:01:00 {html.escape(safe_title)}</code>\n\n"
                 "Change 00:01:00 to your required duration and edit the title if needed.",
                 reply_markup=InlineKeyboardMarkup(
