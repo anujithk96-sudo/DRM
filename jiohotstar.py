@@ -150,13 +150,13 @@ def parse_season_episode_from_text(text: str) -> tuple:
     return season_num, episode_num
 
 
-def resolve_hotstar_title_metadata(info=None, url="", web_title=None,
-                                   season_num=None, episode_num=None):
+def resolve_hotstar_title_metadata(
+    info=None, url="", web_title=None, season_num=None, episode_num=None
+):
     """Resolve series/movie/episode naming from yt-dlp metadata and URL hints."""
     info = info or {}
     url_parts = extract_show_and_episode_from_url(url)
 
-    # Keep explicitly supplied values first; otherwise use yt-dlp metadata.
     s_num = season_num
     if s_num is None:
         s_num = info.get("season_number") or info.get("season")
@@ -165,7 +165,6 @@ def resolve_hotstar_title_metadata(info=None, url="", web_title=None,
     if e_num is None:
         e_num = info.get("episode_number") or info.get("episode_id")
 
-    # Some extractors expose SxxEyy only inside the title string.
     title_text = " ".join(str(info.get(k) or "") for k in ("title", "episode", "display_id"))
     parsed_s, parsed_e = parse_season_episode_from_text(title_text)
     if s_num is None:
@@ -173,14 +172,21 @@ def resolve_hotstar_title_metadata(info=None, url="", web_title=None,
     if e_num is None:
         e_num = parsed_e
 
-    series = (info.get("series") or info.get("show") or info.get("series_title")
-              or url_parts.get("show_name") or "")
-    episode_title = (info.get("episode") or info.get("episode_title")
-                     or url_parts.get("episode_name") or "")
-    main_title = (info.get("title") or web_title or episode_title or series
-                  or "OTT_Video")
+    series = (
+        info.get("series")
+        or info.get("show")
+        or info.get("series_title")
+        or url_parts.get("show_name")
+        or ""
+    )
+    episode_title = (
+        info.get("episode")
+        or info.get("episode_title")
+        or url_parts.get("episode_name")
+        or ""
+    )
+    main_title = info.get("title") or web_title or episode_title or series or "OTT_Video"
 
-    # For a series, use the series name + SxxEyy + episode title (when available).
     if series:
         return {
             "kind": "series",
@@ -191,7 +197,6 @@ def resolve_hotstar_title_metadata(info=None, url="", web_title=None,
             "episode_num": e_num,
         }
 
-    # Movie titles may carry a release year in yt-dlp metadata.
     year = info.get("release_year")
     if not year:
         release_date = info.get("release_date") or info.get("upload_date")
@@ -265,8 +270,11 @@ def build_hotstar_output_name(
     extension = os.path.splitext(original_filename)[1] or ".mp4"
     info = info or {}
     resolved = resolve_hotstar_title_metadata(
-        info=info, url=url, web_title=web_title,
-        season_num=season_num, episode_num=episode_num,
+        info=info,
+        url=url,
+        web_title=web_title,
+        season_num=season_num,
+        episode_num=episode_num,
     )
     se_tag = _format_season_episode_tag(
         resolved.get("season_num"), resolved.get("episode_num")
@@ -510,6 +518,74 @@ def _resolve_downloaded_file(ydl, info, outtmpl_path):
     return candidate
 
 
+def _resolve_cookie_file():
+    cookie_file_path = os.getenv("JIOHOTSTAR_COOKIES")
+    if cookie_file_path and os.path.isfile(cookie_file_path):
+        return cookie_file_path
+    if os.path.isfile("cookies.txt"):
+        return "cookies.txt"
+    return None
+
+
+def _apply_optional_ydl_extras(opts: dict):
+    cookie_path = _resolve_cookie_file()
+    if cookie_path:
+        opts["cookiefile"] = cookie_path
+    proxy = os.getenv("JIOHOTSTAR_PROXY", "").strip()
+    if proxy:
+        opts["proxy"] = proxy
+
+
+async def _apply_user_format_and_tag(filename: str, prefs: dict) -> str:
+    wanted_format = str(prefs.get("format") or "").lower()
+    if wanted_format in {"mp4", "mkv"} and os.path.splitext(filename)[1].lower() != "." + wanted_format:
+        ffmpeg = shutil.which("ffmpeg")
+        if ffmpeg:
+            converted = os.path.splitext(filename)[0] + "." + wanted_format
+            command = [
+                ffmpeg,
+                "-y",
+                "-i",
+                filename,
+                "-map",
+                "0:v:0",
+                "-map",
+                "0:a?",
+                "-sn",
+                "-c",
+                "copy",
+            ]
+            if wanted_format == "mp4":
+                command += ["-movflags", "+faststart"]
+            command += [converted]
+            result = await asyncio.to_thread(
+                subprocess.run,
+                command,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            if result.returncode == 0 and os.path.isfile(converted) and os.path.getsize(converted) > 0:
+                os.remove(filename)
+                filename = converted
+            else:
+                logger.warning(
+                    "JioHotstar format remux failed; keeping original: %s",
+                    (result.stderr or "")[-500:],
+                )
+
+    release_tag = str(prefs.get("release_tag") or "").strip()
+    if release_tag:
+        stem, extension = os.path.splitext(filename)
+        safe_tag = re.sub(r'[\\/:*?"<>|]+', "_", release_tag).strip(" .")
+        if safe_tag and not os.path.basename(stem).endswith(safe_tag):
+            tagged = stem + "." + safe_tag + extension
+            if not os.path.exists(tagged):
+                os.rename(filename, tagged)
+                filename = tagged
+    return filename
+
+
 def parse_jio_delivery_flags(text: str, default_destination: str = "telegram"):
     """Use -gd/-go when present; otherwise honor the user's Settings choice."""
     raw = text or ""
@@ -520,15 +596,23 @@ def parse_jio_delivery_flags(text: str, default_destination: str = "telegram"):
     elif has_gofile:
         destination = "gofile"
     else:
-        destination = default_destination if default_destination in {"telegram", "gdrive", "gofile"} else "telegram"
+        destination = (
+            default_destination
+            if default_destination in {"telegram", "gdrive", "gofile"}
+            else "telegram"
+        )
     cleaned = re.sub(r"(?:^|\s)-go(?=\s|$)", " ", raw, flags=re.IGNORECASE)
     cleaned = re.sub(r"(?:^|\s)-gd(?=\s|$)", " ", cleaned, flags=re.IGNORECASE)
     return re.sub(r"\s+", " ", cleaned).strip(), destination
 
 
 def register_jiohotstar_handlers(
-    app: Client, premium_check=None, admin_ids=None,
-    settings_provider=None, database_channel_id=None, log_channel_id=None
+    app: Client,
+    premium_check=None,
+    admin_ids=None,
+    settings_provider=None,
+    database_channel_id=None,
+    log_channel_id=None,
 ):
     """Register JioHotstar handlers with the bot's shared subscription system."""
     premium_check = premium_check or (lambda _user_id: False)
@@ -602,14 +686,12 @@ def register_jiohotstar_handlers(
                 f"🕒 EXPIRY TIME : {exp_dt.strftime('%I:%M:%S %p')}"
             )
 
-            # 1. യൂസറുടെ നേരിട്ടുള്ള DM-ലേക്ക് മെസ്സേജ് അയക്കുന്നു
             try:
                 dm_text = f"🎉 <b>JioHotstar Premium Activated!</b>\n\n{premium_card}"
                 await client.send_message(target_id, dm_text, parse_mode=ParseMode.HTML)
             except Exception:
                 logger.warning("JioHotstar: could not send DM to user %s", target_id)
 
-            # 2. ലോഗ് ചാനലിലേക്ക് അപ്ഡേറ്റ് അയക്കുന്നു
             try:
                 await client.send_message(target_log_channel, premium_card, parse_mode=ParseMode.HTML)
             except Exception:
@@ -646,14 +728,12 @@ def register_jiohotstar_handlers(
                 f"🕒 REMOVED TIME : {now_dt.strftime('%I:%M:%S %p')}"
             )
 
-            # 1. യൂസറുടെ നേരിട്ടുള്ള DM-ലേക്ക് അറിയിപ്പ് അയക്കുന്നു
             try:
                 dm_text = f"⚠️ <b>JioHotstar Premium Removed!</b>\n\n{removed_card}"
                 await client.send_message(target_id, dm_text, parse_mode=ParseMode.HTML)
             except Exception:
                 logger.warning("JioHotstar: could not send DM to user %s", target_id)
 
-            # 2. ലോഗ് ചാനലിലേക്ക് അപ്ഡേറ്റ് അയക്കുന്നു
             try:
                 await client.send_message(target_log_channel, removed_card, parse_mode=ParseMode.HTML)
             except Exception:
@@ -676,7 +756,16 @@ def register_jiohotstar_handlers(
     @app.on_message(
         filters.private
         & filters.regex(r"https?://[^\s]*(?:hotstar\.com|jiocinema\.com|jiohotstar\.com)")
-        & ~filters.command(["start", "help", "platforms", "rip", "status", "cancel", "addjiopremium", "removejiopremium"])
+        & ~filters.command([
+            "start",
+            "help",
+            "platforms",
+            "rip",
+            "status",
+            "cancel",
+            "addjiopremium",
+            "removejiopremium",
+        ])
     )
     async def handle_user_inputs(client, message):
         user_id = message.from_user.id
@@ -712,7 +801,6 @@ def register_jiohotstar_handlers(
             if custom_name:
                 custom_name = re.sub(r"\s+", " ", custom_name).strip()
 
-            # എപ്പിസോഡ് / സീസൺ നമ്പറിനൊപ്പം സ്പേസ് ഇട്ട് വരുന്ന ഭാഗങ്ങളിൽ നിന്നും കൃത്യമായി എടുക്കുന്നു
             remainder_for_se = cleaned_text.replace(url, "", 1)
             if name_match:
                 remainder_for_se = remainder_for_se.replace(name_match.group(0), " ", 1)
@@ -722,19 +810,15 @@ def register_jiohotstar_handlers(
                 "⏳ Fetching video info, thumbnail & auto-detecting audio languages..."
             )
 
-            cookie_file_path = os.getenv("JIOHOTSTAR_COOKIES")
-            if not cookie_file_path or not os.path.isfile(cookie_file_path):
-                cookie_file_path = "cookies.txt" if os.path.isfile("cookies.txt") else None
-
             try:
                 ydl_opts = {
                     "quiet": True,
                     "no_warnings": True,
                     "skip_download": True,
                     "noplaylist": True,
-                    "cookiefile": cookie_file_path,
                     "nocheckcertificate": True,
                 }
+                _apply_optional_ydl_extras(ydl_opts)
 
                 def extract_info_fast():
                     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
@@ -743,8 +827,11 @@ def register_jiohotstar_handlers(
                 info = await asyncio.to_thread(extract_info_fast)
                 web_title = await asyncio.to_thread(fetch_title_from_webpage, url)
                 title_meta = resolve_hotstar_title_metadata(
-                    info=info, url=url, web_title=web_title,
-                    season_num=season_num, episode_num=episode_num,
+                    info=info,
+                    url=url,
+                    web_title=web_title,
+                    season_num=season_num,
+                    episode_num=episode_num,
                 )
                 season_num = title_meta.get("season_num")
                 episode_num = title_meta.get("episode_num")
@@ -771,8 +858,8 @@ def register_jiohotstar_handlers(
                     if log_channel_id:
                         await client.send_message(
                             log_channel_id,
-                            f"🔗 <b>JioHotstar Link Submitted</b>\\n👤 {html.escape(message.from_user.first_name or 'User')} "
-                            f"(<code>{user_id}</code>)\\n{html.escape(url)}",
+                            f"🔗 <b>JioHotstar Link Submitted</b>\n👤 {html.escape(message.from_user.first_name or 'User')} "
+                            f"(<code>{user_id}</code>)\n{html.escape(url)}",
                             parse_mode=ParseMode.HTML,
                         )
                 except Exception:
@@ -825,7 +912,7 @@ def register_jiohotstar_handlers(
                 )
 
             except Exception as e:
-                logging.exception("Info extraction error: %s", e)
+                logger.exception("Info extraction error: %s", e)
                 await status_msg.edit_text(
                     f"❌ Could not fetch video info.\n\nReason: <code>{html.escape(clean_ansi(e)[:500])}</code>",
                     parse_mode=ParseMode.HTML,
@@ -997,11 +1084,7 @@ def register_jiohotstar_handlers(
                     }
                 ],
             }
-            cookie_file = os.getenv("JIOHOTSTAR_COOKIES")
-            if cookie_file and os.path.isfile(cookie_file):
-                opts["cookiefile"] = cookie_file
-            elif os.path.isfile("cookies.txt"):
-                opts["cookiefile"] = "cookies.txt"
+            _apply_optional_ydl_extras(opts)
 
             def do_download():
                 with yt_dlp.YoutubeDL(opts) as ydl:
@@ -1051,9 +1134,10 @@ def register_jiohotstar_handlers(
                     title=os.path.basename(filename),
                     caption=f"🎵 <b>{html.escape(os.path.basename(filename))}</b>\n🎧 Format: <b>MP3</b>",
                     parse_mode=ParseMode.HTML,
-                    progress=get_upload_progress_hook(client, status_msg, user_id, "Uploading MP3 to Telegram"),
+                    progress=get_upload_progress_hook(
+                        client, status_msg, user_id, "Uploading MP3 to Telegram"
+                    ),
                 )
-                # Store every successfully uploaded JioHotstar media item in the database channel.
                 try:
                     if sent_msg and database_channel_id:
                         await sent_msg.copy(chat_id=database_channel_id)
@@ -1069,7 +1153,8 @@ def register_jiohotstar_handlers(
                         f"🔗 <b>URL:</b> {html.escape(url)}\n"
                         f"📁 <b>File:</b> {html.escape(os.path.basename(filename))}\n"
                         f"📦 <b>Size:</b> {size / (1024 * 1024):.2f} MB\n🎵 <b>Format:</b> MP3",
-                        parse_mode=ParseMode.HTML, disable_web_page_preview=True,
+                        parse_mode=ParseMode.HTML,
+                        disable_web_page_preview=True,
                     )
             except Exception:
                 logger.exception("JioHotstar MP3: failed to send completion log")
@@ -1083,7 +1168,8 @@ def register_jiohotstar_handlers(
                         f"👤 <b>User:</b> {html.escape(callback_query.from_user.first_name or 'User')} (<code>{user_id}</code>)\n"
                         f"🔗 <b>URL:</b> {html.escape(str(url or 'N/A'))}\n"
                         f"❗ <b>Error Details:</b> <code>{html.escape(clean_ansi(exc)[:2500])}</code>",
-                        parse_mode=ParseMode.HTML, disable_web_page_preview=True,
+                        parse_mode=ParseMode.HTML,
+                        disable_web_page_preview=True,
                     )
             except Exception:
                 logger.exception("JioHotstar MP3: failed to send failure log")
@@ -1158,8 +1244,6 @@ def register_jiohotstar_handlers(
             reply_markup=cancel_keyboard,
         )
 
-        # Resolve the actual audio-only format IDs from a fresh extractor result.
-        # Never fall back to a single bestaudio stream: that silently drops languages.
         LANGUAGE_ALIASES = {
             "hin": {"hin", "hi", "hindi"},
             "tam": {"tam", "ta", "tamil"},
@@ -1196,8 +1280,9 @@ def register_jiohotstar_handlers(
                 return
             fmt_id = str((d.get("info_dict") or {}).get("format_id") or "")
             raw = 100.0 if d.get("status") == "finished" else (
-                d.get("downloaded_bytes", 0) * 100.0 /
-                max(1, d.get("total_bytes") or d.get("total_bytes_estimate") or 1)
+                d.get("downloaded_bytes", 0)
+                * 100.0
+                / max(1, d.get("total_bytes") or d.get("total_bytes_estimate") or 1)
             )
             pct = max(0.0, min(100.0, float(raw)))
             lang = audio_format_language.get(fmt_id)
@@ -1214,7 +1299,9 @@ def register_jiohotstar_handlers(
                 )
                 try:
                     asyncio.run_coroutine_threadsafe(
-                        status_msg.edit_text("\n".join(lines), reply_markup=cancel_keyboard, parse_mode=ParseMode.HTML),
+                        status_msg.edit_text(
+                            "\n".join(lines), reply_markup=cancel_keyboard, parse_mode=ParseMode.HTML
+                        ),
                         client.loop,
                     )
                 except Exception:
@@ -1232,12 +1319,7 @@ def register_jiohotstar_handlers(
             "quiet": True,
             "no_warnings": True,
         }
-
-        cookie_file_path = os.getenv("JIOHOTSTAR_COOKIES")
-        if cookie_file_path and os.path.isfile(cookie_file_path):
-            ydl_opts["cookiefile"] = cookie_file_path
-        elif os.path.isfile("cookies.txt"):
-            ydl_opts["cookiefile"] = "cookies.txt"
+        _apply_optional_ydl_extras(ydl_opts)
 
         thumb_path = None
         filename = None
@@ -1248,12 +1330,13 @@ def register_jiohotstar_handlers(
                 if user_id in CANCEL_REQUESTS:
                     raise Exception("Task cancelled by user.")
 
-                # Fetch fresh formats immediately before download. The earlier
-                # metadata can be stale and may not contain the actual audio IDs.
-                probe_opts = {"quiet": True, "no_warnings": True, "skip_download": True, "noplaylist": True}
-                cookie_path = ydl_opts.get("cookiefile")
-                if cookie_path:
-                    probe_opts["cookiefile"] = cookie_path
+                probe_opts = {
+                    "quiet": True,
+                    "no_warnings": True,
+                    "skip_download": True,
+                    "noplaylist": True,
+                }
+                _apply_optional_ydl_extras(probe_opts)
                 with yt_dlp.YoutubeDL(probe_opts) as probe:
                     fresh_info = probe.extract_info(url, download=False)
 
@@ -1272,17 +1355,22 @@ def register_jiohotstar_handlers(
 
                 missing = [lang for lang in selected_langs if _lang_key(lang) not in available_by_lang]
                 if missing:
-                    available = sorted({str(f.get("language")) for f in fresh_formats if f.get("language")})
+                    available = sorted({
+                        str(f.get("language")) for f in fresh_formats if f.get("language")
+                    })
                     raise RuntimeError(
                         "Selected audio track(s) not exposed by JioHotstar: "
                         + ", ".join(missing)
-                        + (". Available language tags: " + ", ".join(available) if available else ". No language-tagged audio-only tracks were returned.")
+                        + (
+                            ". Available language tags: " + ", ".join(available)
+                            if available
+                            else ". No language-tagged audio-only tracks were returned."
+                        )
                     )
 
                 chosen_ids = []
                 for lang in selected_langs:
                     key = _lang_key(lang)
-                    # Prefer the highest-bitrate track for the requested language.
                     chosen = max(
                         available_by_lang[key],
                         key=lambda f: (_safe_number(f.get("abr")), _safe_number(f.get("filesize"))),
@@ -1292,8 +1380,6 @@ def register_jiohotstar_handlers(
                         chosen_ids.append(fmt_id)
                         audio_format_language[fmt_id] = lang
 
-                # Explicit '+' joins every requested audio stream into ONE MKV.
-                # There is intentionally no one-audio fallback.
                 video_selector = f"bestvideo[height<={quality}]"
                 ydl_opts["format"] = "+".join([video_selector] + chosen_ids)
                 with yt_dlp.YoutubeDL(ydl_opts) as ydl:
@@ -1327,35 +1413,8 @@ def register_jiohotstar_handlers(
                     os.rename(filename, new_filename)
                 filename = new_filename
 
-            # Apply the same per-user format/release-tag preferences used by bot.py.
-            prefs = settings_provider(user_id) or {}
-            wanted_format = str(prefs.get("format") or "").lower()
-            if wanted_format in {"mp4", "mkv"} and os.path.splitext(filename)[1].lower() != "." + wanted_format:
-                ffmpeg = shutil.which("ffmpeg")
-                if ffmpeg:
-                    converted = os.path.splitext(filename)[0] + "." + wanted_format
-                    command = [ffmpeg, "-y", "-i", filename, "-map", "0:v:0", "-map", "0:a?", "-sn", "-c", "copy"]
-                    if wanted_format == "mp4":
-                        command += ["-movflags", "+faststart"]
-                    command += [converted]
-                    result = await asyncio.to_thread(
-                        subprocess.run, command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
-                    )
-                    if result.returncode == 0 and os.path.isfile(converted) and os.path.getsize(converted) > 0:
-                        os.remove(filename)
-                        filename = converted
-                    else:
-                        logger.warning("JioHotstar format remux failed; keeping original: %s", (result.stderr or "")[-500:])
-
-            release_tag = str(prefs.get("release_tag") or "").strip()
-            if release_tag:
-                stem, extension = os.path.splitext(filename)
-                safe_tag = re.sub(r'[\\\\/:*?"<>|]+', "_", release_tag).strip(" .")
-                if safe_tag and not os.path.basename(stem).endswith(safe_tag):
-                    tagged = stem + "." + safe_tag + extension
-                    if not os.path.exists(tagged):
-                        os.rename(filename, tagged)
-                        filename = tagged
+            prefs = (settings_provider(user_id) or {}) if settings_provider else {}
+            filename = await _apply_user_format_and_tag(filename, prefs)
 
             destination = user_data.get("destination", "telegram")
             sent_msg = None
@@ -1397,7 +1456,9 @@ def register_jiohotstar_handlers(
                         f"&gt; <b>@Allu_Otts</b>"
                     ),
                     parse_mode=ParseMode.HTML,
-                    progress=get_upload_progress_hook(client, status_msg, user_id, "Uploading Video to Telegram"),
+                    progress=get_upload_progress_hook(
+                        client, status_msg, user_id, "Uploading Video to Telegram"
+                    ),
                 )
                 try:
                     if sent_msg and database_channel_id:
@@ -1415,7 +1476,8 @@ def register_jiohotstar_handlers(
                         f"📁 <b>File:</b> {html.escape(file_name)}\n"
                         f"📦 <b>Size:</b> {size / (1024 * 1024):.2f} MB\n"
                         f"🎬 <b>Quality:</b> {html.escape(str(quality))}p | 🔊 <b>Audio:</b> {html.escape(langs_str)}",
-                        parse_mode=ParseMode.HTML, disable_web_page_preview=True,
+                        parse_mode=ParseMode.HTML,
+                        disable_web_page_preview=True,
                     )
             except Exception:
                 logger.exception("JioHotstar multi-audio: failed to send completion log")
@@ -1524,8 +1586,6 @@ def register_jiohotstar_handlers(
                 f"/best[height<={quality}]/best"
             )
         else:
-            # Prefer the requested language, but don't fail if this title's
-            # audio metadata uses a different language tag or has one track.
             format_str = (
                 f"bestvideo[height<={quality}]+bestaudio[language*={selected_audio}]"
                 f"/bestvideo[height<={quality}]+bestaudio"
@@ -1541,12 +1601,7 @@ def register_jiohotstar_handlers(
                 get_progress_hook(client, status_msg, user_id, f"Downloading {quality}p Video")
             ],
         }
-
-        cookie_file_path = os.getenv("JIOHOTSTAR_COOKIES")
-        if cookie_file_path and os.path.isfile(cookie_file_path):
-            ydl_opts["cookiefile"] = cookie_file_path
-        elif os.path.isfile("cookies.txt"):
-            ydl_opts["cookiefile"] = "cookies.txt"
+        _apply_optional_ydl_extras(ydl_opts)
 
         thumb_path = None
         filename = None
@@ -1584,6 +1639,9 @@ def register_jiohotstar_handlers(
                     os.rename(filename, new_filename)
                 filename = new_filename
 
+            prefs = (settings_provider(user_id) or {}) if settings_provider else {}
+            filename = await _apply_user_format_and_tag(filename, prefs)
+
             destination = user_data.get("destination", "telegram")
             sent_msg = None
             if destination == "gdrive":
@@ -1604,6 +1662,10 @@ def register_jiohotstar_handlers(
             ):
                 thumb_path = USER_THUMBNAILS[f"yt_{user_id}"]
 
+            custom_thumb = prefs.get("thumbnail")
+            if destination == "telegram" and custom_thumb and os.path.isfile(custom_thumb):
+                thumb_path = custom_thumb
+
             if destination == "telegram" and (not thumb_path or not os.path.exists(thumb_path)):
                 thumb_path = generate_thumbnail(filename, user_id)
 
@@ -1611,20 +1673,16 @@ def register_jiohotstar_handlers(
             ext_label = os.path.splitext(file_name)[1].lstrip(".").upper() or "MP4"
             duration = get_video_duration(filename)
 
-            prefs = settings_provider(user_id) or {}
-            custom_thumb = prefs.get("thumbnail")
-            if custom_thumb and os.path.isfile(custom_thumb):
-                thumb_path = custom_thumb
             release_tag = str(prefs.get("release_tag") or "").strip()
             caption = (
-                f"📹 <b>{html.escape(file_name)}</b>\\n"
-                f"🎯 Quality: <b>{quality}p</b> | 🔊 Audio: <b>{html.escape(audio_str)}</b> | 📁 Format: <b>{ext_label}</b>\\n"
-                f"📦 <b>Size:</b> {os.path.getsize(filename) / (1024 * 1024):.2f} MB\\n"
+                f"📹 <b>{html.escape(file_name)}</b>\n"
+                f"🎯 Quality: <b>{quality}p</b> | 🔊 Audio: <b>{html.escape(audio_str)}</b> | 📁 Format: <b>{ext_label}</b>\n"
+                f"📦 <b>Size:</b> {os.path.getsize(filename) / (1024 * 1024):.2f} MB\n"
                 f"👤 <b>Task By:</b> {html.escape(callback_query.from_user.first_name or 'User')} "
-                f"(<code>{user_id}</code>)\\n"
-                f"🔗 <b>Link:</b> {html.escape(url)}\\n"
-                + (f"🏷️ <b>Release Tag:</b> {html.escape(release_tag)}\\n" if release_tag else "")
-                + "\\n&gt; <b>Powered by Anujith &amp; Vishnu❤️</b>\\n&gt; <b>@Allu_Otts</b>"
+                f"(<code>{user_id}</code>)\n"
+                f"🔗 <b>Link:</b> {html.escape(url)}\n"
+                + (f"🏷️ <b>Release Tag:</b> {html.escape(release_tag)}\n" if release_tag else "")
+                + "\n&gt; <b>Powered by Anujith &amp; Vishnu❤️</b>\n&gt; <b>@Allu_Otts</b>"
             )
             if destination == "telegram":
                 sent_msg = await client.send_video(
@@ -1635,7 +1693,9 @@ def register_jiohotstar_handlers(
                     thumb=thumb_path,
                     caption=caption,
                     parse_mode=ParseMode.HTML,
-                    progress=get_upload_progress_hook(client, status_msg, user_id, "Uploading Video to Telegram"),
+                    progress=get_upload_progress_hook(
+                        client, status_msg, user_id, "Uploading Video to Telegram"
+                    ),
                 )
                 try:
                     if database_channel_id:
