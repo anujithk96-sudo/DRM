@@ -234,6 +234,25 @@ def _default_human_bytes(num_bytes: int) -> str:
     return "0 B"
 
 
+def _normalize_footer_html(footer_text: str) -> str:
+    default_footer = (
+        f"\n<blockquote>Powered by Anujith &amp; Vishnu{E_HEART}\n"
+        "@Allu_Otts</blockquote>"
+    )
+    if not footer_text:
+        return default_footer
+    if "<blockquote" in footer_text or "<tg-emoji" in footer_text:
+        return footer_text
+    cleaned = re.sub(r"(?m)^\s*>\s*", "", footer_text)
+    cleaned = re.sub(r"\*\*(.*?)\*\*", r"<b>\1</b>", cleaned)
+    cleaned = cleaned.replace("❤️", E_HEART)
+    cleaned = re.sub(r"&(?!amp;|lt;|gt;|quot;|#\d+;|#x[0-9a-fA-F]+;)", "&amp;", cleaned)
+    cleaned = cleaned.strip()
+    if not cleaned:
+        return default_footer
+    return f"\n<blockquote>{cleaned}</blockquote>"
+
+
 def _build_video_caption(
     title: str,
     channel_name: str,
@@ -249,10 +268,7 @@ def _build_video_caption(
         if total_parts and total_parts > 1
         else title
     )
-    footer = footer_text or (
-        f"\n<blockquote>Powered by Anujith &amp; Vishnu{E_HEART}\n"
-        "@Allu_Otts</blockquote>"
-    )
+    footer = _normalize_footer_html(footer_text)
     return (
         f"{E_MOVIE} Title: {html.escape(title_line)}\n\n"
         f"{E_TV} Channel Name {E_SMILE} {html.escape(channel_name)}\n"
@@ -261,6 +277,19 @@ def _build_video_caption(
         f"{E_BOX} Size: <code>{html.escape(size_text)}</code>"
         f"{footer}"
     )
+
+
+async def _safe_edit_html(client, message, text: str, reply_markup=None):
+    try:
+        return await message.edit_text(text, parse_mode=ParseMode.HTML, reply_markup=reply_markup)
+    except TypeError:
+        return await client.edit_message_text(
+            chat_id=message.chat.id,
+            message_id=message.id,
+            text=text,
+            parse_mode=ParseMode.HTML,
+            reply_markup=reply_markup,
+        )
 
 
 def _save_playlist(title: str, url: str, added_by: int) -> int:
@@ -494,7 +523,6 @@ async def _force_cancel_state(state: dict, user_thumbnails: dict):
         except Exception:
             log.exception("Could not signal recording cancellation")
 
-    # Stop ffmpeg first so it cannot keep writing to files during cleanup.
     await _terminate_process(state.get("process"))
 
     current = asyncio.current_task()
@@ -549,7 +577,10 @@ def register_recording_handlers(app, bot_globals):
     generate_thumbnail = bot_globals["generate_thumbnail"]
     user_thumbnails = bot_globals.get("USER_THUMBNAILS", {})
     human_bytes = bot_globals.get("human_bytes", _default_human_bytes)
-    footer = bot_globals.get("get_branding_footer", lambda: f"\n<blockquote>Powered by Anujith &amp; Vishnu{E_HEART}\n@Allu_Otts</blockquote>")
+    footer = bot_globals.get(
+        "get_branding_footer",
+        lambda: f"\n<blockquote>Powered by Anujith &amp; Vishnu{E_HEART}\n@Allu_Otts</blockquote>",
+    )
     is_user_subscribed = bot_globals.get("is_user_in_force_sub_channel")
 
     def is_admin(uid: int) -> bool:
@@ -709,13 +740,14 @@ def register_recording_handlers(app, bot_globals):
             if is_cancelled():
                 raise asyncio.CancelledError()
 
-            await status.edit_text(
+            await _safe_edit_html(
+                client,
+                status,
                 f"{E_REC_LIVE} <b>Recording in progress...</b>\n"
                 f"{E_MOVIE} Title: <code>{html.escape(title)}</code>\n"
                 f"{E_TV} Channel: <code>{html.escape(channel_name)}</code> (<code>{html.escape(str(channel_id))}</code>)\n"
                 f"{E_TIMER} Target: <code>{_format_duration(seconds)}</code>\n\n"
                 f"{E_INBOX} Capturing the live stream. Please wait.",
-                parse_mode=ParseMode.HTML,
                 reply_markup=_cancel_keyboard(user_id, task_id),
             )
 
@@ -825,9 +857,10 @@ def register_recording_handlers(app, bot_globals):
                         f"{E_BOLT} Speed: <code>{html.escape(human_bytes(int(speed)))}/s</code> | {E_HOURGLASS} ETA: <code>{_format_eta(eta)}</code>"
                     )
                     try:
-                        await status.edit_text(
+                        await _safe_edit_html(
+                            client,
+                            status,
                             text,
-                            parse_mode=ParseMode.HTML,
                             reply_markup=_cancel_keyboard(user_id, task_id, "✖️ Cancel Upload"),
                         )
                     except Exception:
@@ -876,7 +909,7 @@ def register_recording_handlers(app, bot_globals):
                 error_text = f"{E_CROSS} <b>Recording failed</b>\n\n<code>{html.escape(str(exc)[:900])}</code>"
                 if state["status_msg"]:
                     try:
-                        await state["status_msg"].edit_text(error_text, parse_mode=ParseMode.HTML, reply_markup=None)
+                        await _safe_edit_html(client, state["status_msg"], error_text, reply_markup=None)
                     except Exception:
                         pass
                 else:
@@ -1005,13 +1038,18 @@ def register_recording_handlers(app, bot_globals):
             title = urlparse(url).hostname or "M3U Playlist"
             playlist_id = _save_playlist(title, url, user.id)
             count = _replace_channels(playlist_id, channels)
-            await status.edit_text(
+            await _safe_edit_html(
+                client,
+                status,
                 f"{E_CHECK} <b>Playlist imported</b>\n{E_BOOKS} <code>{html.escape(title)}</code>\n🆔 Playlist ID: <code>{playlist_id}</code>\n"
                 f"{E_TV} Channels: <code>{count}</code>\n\nUse <code>/Channel_list NAME</code> to search.",
-                parse_mode=ParseMode.HTML,
             )
         except Exception as exc:
-            await status.edit_text(f"{E_CROSS} Import failed: <code>{html.escape(str(exc)[:300])}</code>", parse_mode=ParseMode.HTML)
+            await _safe_edit_html(
+                client,
+                status,
+                f"{E_CROSS} Import failed: <code>{html.escape(str(exc)[:300])}</code>",
+            )
 
     @app.on_message(filters.command("Channel_list") & (filters.private | filters.group), group=1)
     async def channel_list_cmd(client, message):
@@ -1136,7 +1174,7 @@ def register_recording_handlers(app, bot_globals):
             await callback_query.message.delete()
         except Exception:
             try:
-                await callback_query.message.edit_text(f"{E_STOP} <b>Cancelled!</b>", parse_mode=ParseMode.HTML, reply_markup=None)
+                await _safe_edit_html(client, callback_query.message, f"{E_STOP} <b>Cancelled!</b>", reply_markup=None)
             except Exception:
                 pass
         await callback_query.answer("🛑 Task cancelled!", show_alert=False)
@@ -1169,10 +1207,11 @@ def register_recording_handlers(app, bot_globals):
             if not 0 <= page < total_pages:
                 await callback_query.answer("Invalid page.", show_alert=True)
                 return
-            await callback_query.message.edit_text(
+            await _safe_edit_html(
+                client,
+                callback_query.message,
                 f"{E_SEARCH} Channels matching: <code>{html.escape(session['query'])}</code>\n{E_TV} Found: <code>{len(rows)}</code>\n"
                 f"Page {page + 1}/{total_pages}\n\nSelect a channel below.",
-                parse_mode=ParseMode.HTML,
                 reply_markup=_channel_list_keyboard(token, rows, page),
             )
             await callback_query.answer()
@@ -1185,12 +1224,13 @@ def register_recording_handlers(app, bot_globals):
                 await callback_query.answer("Channel not found.", show_alert=True)
                 return
             safe_title = re.sub(r"\s+", " ", selected["name"]).strip()[:100]
-            await callback_query.message.edit_text(
+            await _safe_edit_html(
+                client,
+                callback_query.message,
                 f"{E_CHECK} <b>Selected channel</b>\n{E_TV} <code>{html.escape(selected['name'])}</code>\n🆔 <code>{channel_id}</code>\n"
                 f"{E_FOLDER} <code>{html.escape(selected['group_title'] or selected['playlist_title'])}</code>\n\n"
                 f"To record, send:\n<code>/liverecord {channel_id} 00:01:00 {html.escape(safe_title)}</code>\n\n"
                 "Change 00:01:00 to your required duration and edit the title if needed.",
-                parse_mode=ParseMode.HTML,
                 reply_markup=InlineKeyboardMarkup(
                     [[InlineKeyboardButton(f"{E_BACK} Back to channel list", callback_data=f"cl|p|{token}|0")]]
                 ),
